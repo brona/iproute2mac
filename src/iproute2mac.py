@@ -375,12 +375,27 @@ def colorize_op_state(scheme, state, ljust=0):
         return str(state).ljust(ljust)
 
 
+def set_operstate(link, status):
+    """Set the operational state and the carrier flag like iproute2."""
+    up = "UP" in link["flags"]
+    if status is None:
+        # no media status (lo0, gif, stf, utun, ...)
+        carrier = "RUNNING" in link["flags"]
+        link["operstate"] = "UNKNOWN" if up else "DOWN"
+    else:
+        carrier = status == "active"
+        link["operstate"] = "UP" if up and carrier else "DOWN"
+    if up:
+        link["flags"].append("LOWER_UP" if carrier else "NO-CARRIER")
+
+
 def parse_ifconfig_links(
     res, af=-1, address=False, parse_bridge=False, sort_by_ifindex=False
 ):
     """Parse `ifconfig -v -a` output into a list of link dictionaries."""
     links = []
     link = None
+    status = None
 
     for line in res.split("\n"):
         if re.match(r"^[\w.-]+:", line):
@@ -392,7 +407,9 @@ def parse_ifconfig_links(
                 link = None
                 continue
             if link is not None:
+                set_operstate(link, status)
                 links.append(link)
+            status = None
             ifname, flags_raw, mtu, ifindex = match.groups()
             flags = flags_raw.split(",")
             link = {
@@ -455,7 +472,6 @@ def parse_ifconfig_links(
                 link["addr_info"] = link.get("addr_info", []) + [addr]
         elif match := re.search(r"^\s+status: (\w+)", line):
             status = match.group(1)
-            link["operstate"] = "UP" if status == "active" else "DOWN"
         elif parse_bridge and re.match(r"^\s+maxage ", line):
             match = re.search(
                 r"maxage (\d+) holdcnt (\d+) proto (\w+) maxaddr (\d+) timeout (\d+)",
@@ -498,6 +514,7 @@ def parse_ifconfig_links(
                 )
 
     if link is not None:
+        set_operstate(link, status)
         links.append(link)
 
     if sort_by_ifindex:

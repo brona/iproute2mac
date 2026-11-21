@@ -101,7 +101,7 @@ def link_addr_show(
             # Interface header printed only for `ip link` or `ip address` without -oneline
             if not address or (address and not oneline):
                 lines.append(
-                    "%d: %s: %smtu %d status %s"
+                    "%d: %s: %smtu %d state %s"
                     % (
                         l["ifindex"],
                         colorize_ifname(color, l["ifname"]),

@@ -51,6 +51,15 @@ Address          Type   Recv-Q Send-Q            Inode             Conn         
 12f94f4cef6131da stream      0      0                0 9988ddb9edff6c80                0                0
 """
 
+IFCONFIG_NO_CARRIER_FIXTURE = """\
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500 index 7
+\tether 00:11:22:33:44:66
+\tstatus: inactive
+en2: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500 index 8
+\tether 00:11:22:33:44:77
+\tstatus: inactive
+"""
+
 NETWORKSETUP_FIXTURE = """\
 Hardware Port: Thunderbolt Bridge
 Device: bridge0
@@ -97,6 +106,27 @@ class TestIproute2macHelpers(unittest.TestCase):
         br = links[3]
         self.assertEqual(br["bridge"]["members"][0]["ifname"], "en0")
         self.assertEqual(br["bridge"]["members"][0]["cost"], 20000)
+
+    def test_parse_ifconfig_links_operstate_and_carrier(self):
+        links = {
+            l["ifname"]: l
+            for l in iproute2mac.parse_ifconfig_links(
+                IFCONFIG_FIXTURE + IFCONFIG_NO_CARRIER_FIXTURE
+            )
+        }
+        # media status: UP with a carrier
+        self.assertEqual(links["en0"]["operstate"], "UP")
+        self.assertEqual(links["en0"]["flags"][-1], "LOWER_UP")
+        # no media status: UNKNOWN, RUNNING gives the carrier
+        self.assertEqual(links["lo0"]["operstate"], "UNKNOWN")
+        self.assertEqual(links["lo0"]["flags"][-1], "LOWER_UP")
+        # UP without a carrier
+        self.assertEqual(links["en1"]["operstate"], "DOWN")
+        self.assertEqual(links["en1"]["flags"][-1], "NO-CARRIER")
+        # administratively down: no carrier flag
+        self.assertEqual(links["en2"]["operstate"], "DOWN")
+        self.assertNotIn("NO-CARRIER", links["en2"]["flags"])
+        self.assertNotIn("LOWER_UP", links["en2"]["flags"])
 
 
 def completed(returncode=0, stdout="", stderr=""):
@@ -189,6 +219,26 @@ class TestIpModule(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, 1)
         self.assertIn('Device "nope0" does not exist.', err.getvalue())
+
+    def test_link_show_prints_state_like_iproute2(self):
+        buf = io.StringIO()
+        with (
+            patch(
+                "ip.subprocess.run",
+                return_value=completed(stdout=IFCONFIG_FIXTURE),
+            ),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_link_show([], -1, False, False, "none", False, False)
+        self.assertTrue(ok)
+        out = buf.getvalue()
+        self.assertIn(
+            "6: en0: <UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST,LOWER_UP>"
+            " mtu 1500 state UP",
+            out,
+        )
+        self.assertIn("1: lo0: <UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP>", out)
+        self.assertNotIn(" status ", out)
 
     def test_route_replace_adds_when_delete_fails_and_preserves_blackhole(
         self,
