@@ -99,7 +99,97 @@ class TestIproute2macHelpers(unittest.TestCase):
         self.assertEqual(br["bridge"]["members"][0]["cost"], 20000)
 
 
+def completed(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+class TestExecuteCmd(unittest.TestCase):
+    def run_cmd(self, cmd, res, verbose=False, euid=501, **kwargs):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("iproute2mac.VERBOSE", verbose),
+            patch("iproute2mac.os.geteuid", return_value=euid),
+            patch("iproute2mac.subprocess.run", return_value=res) as run,
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            ret = iproute2mac.execute_cmd(cmd, **kwargs)
+        return ret, run, out.getvalue(), err.getvalue()
+
+    def test_quiet_on_success_without_terminal(self):
+        ret, _, out, err = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(stdout="noise\n"),
+        )
+        self.assertTrue(ret)
+        self.assertEqual((out, err), ("", ""))
+
+    def test_verbose_prints_the_command(self):
+        _, _, out, _ = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(),
+            verbose=True,
+        )
+        self.assertIn("Executing: /usr/bin/sudo /sbin/ifconfig en0 up", out)
+
+    def test_failure_exits_with_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cmd(
+                [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+                completed(returncode=1, stderr="ifconfig: denied"),
+            )
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_failure_returns_false_when_not_checked(self):
+        ret, _, _, err = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(returncode=1, stderr="ifconfig: denied"),
+            check=False,
+        )
+        self.assertFalse(ret)
+        self.assertIn("ifconfig: denied", err)
+
+    def test_route_refusal_is_a_failure(self):
+        # route(8) exits with 0 when the routing socket refuses the change
+        res = completed(stderr="route: writing to routing socket: exists")
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cmd(
+                [iproute2mac.SUDO, iproute2mac.ROUTE, "-n", "add", "x"], res
+            )
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_runs_without_sudo_as_root(self):
+        _, run, _, _ = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(),
+            euid=0,
+        )
+        self.assertEqual(
+            run.call_args[0][0], [iproute2mac.IFCONFIG, "en0", "up"]
+        )
+
+    def test_rejects_an_empty_command(self):
+        for cmd, euid in [([], 501), ([iproute2mac.SUDO], 0)]:
+            with self.assertRaises(ValueError):
+                self.run_cmd(cmd, completed(), euid=euid)
+
+
 class TestIpModule(unittest.TestCase):
+    def test_link_show_unknown_device_exits_with_1(self):
+        err = io.StringIO()
+        with (
+            patch("ip.subprocess.run", return_value=completed(returncode=1)),
+            patch("sys.stderr", err),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            ip.do_link_show(
+                ["dev", "nope0"], -1, False, False, "none", False, False
+            )
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn('Device "nope0" does not exist.', err.getvalue())
+
     def test_route_replace_adds_when_delete_fails_and_preserves_blackhole(
         self,
     ):
