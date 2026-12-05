@@ -51,6 +51,23 @@ Address          Type   Recv-Q Send-Q            Inode             Conn         
 12f94f4cef6131da stream      0      0                0 9988ddb9edff6c80                0                0
 """
 
+IFCONFIG_NO_CARRIER_FIXTURE = """\
+en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500 index 7
+\tether 00:11:22:33:44:66
+\tstatus: inactive
+en2: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500 index 8
+\tether 00:11:22:33:44:77
+\tstatus: inactive
+"""
+
+NETSTAT_IBDN_FIXTURE = """\
+Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll Drop
+lo0        16384 <Link#1>                         12345     0    2345678    12346     0    2345679     0   0
+lo0        16384 127           127.0.0.1          12345     -    2345678    12346     -    2345679     -   -
+en0        1500  <Link#6>      00:11:22:33:44:55   1000     2     500000      900     1     400000     0   3
+en1*       1500  <Link#7>      00:11:22:33:44:66      0     0          0        0     0          0     0   0
+"""
+
 NETWORKSETUP_FIXTURE = """\
 Hardware Port: Thunderbolt Bridge
 Device: bridge0
@@ -98,8 +115,210 @@ class TestIproute2macHelpers(unittest.TestCase):
         self.assertEqual(br["bridge"]["members"][0]["ifname"], "en0")
         self.assertEqual(br["bridge"]["members"][0]["cost"], 20000)
 
+    def test_parse_ifconfig_links_operstate_and_carrier(self):
+        links = {
+            l["ifname"]: l
+            for l in iproute2mac.parse_ifconfig_links(
+                IFCONFIG_FIXTURE + IFCONFIG_NO_CARRIER_FIXTURE
+            )
+        }
+        # media status: UP with a carrier
+        self.assertEqual(links["en0"]["operstate"], "UP")
+        self.assertEqual(links["en0"]["flags"][-1], "LOWER_UP")
+        # no media status: UNKNOWN, RUNNING gives the carrier
+        self.assertEqual(links["lo0"]["operstate"], "UNKNOWN")
+        self.assertEqual(links["lo0"]["flags"][-1], "LOWER_UP")
+        # UP without a carrier
+        self.assertEqual(links["en1"]["operstate"], "DOWN")
+        self.assertEqual(links["en1"]["flags"][-1], "NO-CARRIER")
+        # administratively down: no carrier flag
+        self.assertEqual(links["en2"]["operstate"], "DOWN")
+        self.assertNotIn("NO-CARRIER", links["en2"]["flags"])
+        self.assertNotIn("LOWER_UP", links["en2"]["flags"])
+
+
+def completed(returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(
+        args=[], returncode=returncode, stdout=stdout, stderr=stderr
+    )
+
+
+class TestExecuteCmd(unittest.TestCase):
+    def run_cmd(self, cmd, res, verbose=False, euid=501, **kwargs):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("iproute2mac.VERBOSE", verbose),
+            patch("iproute2mac.os.geteuid", return_value=euid),
+            patch("iproute2mac.subprocess.run", return_value=res) as run,
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            ret = iproute2mac.execute_cmd(cmd, **kwargs)
+        return ret, run, out.getvalue(), err.getvalue()
+
+    def test_quiet_on_success_without_terminal(self):
+        ret, _, out, err = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(stdout="noise\n"),
+        )
+        self.assertTrue(ret)
+        self.assertEqual((out, err), ("", ""))
+
+    def test_verbose_prints_the_command(self):
+        _, _, out, _ = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(),
+            verbose=True,
+        )
+        self.assertIn("Executing: /usr/bin/sudo /sbin/ifconfig en0 up", out)
+
+    def test_failure_exits_with_2(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cmd(
+                [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+                completed(returncode=1, stderr="ifconfig: denied"),
+            )
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_failure_returns_false_when_not_checked(self):
+        ret, _, _, err = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(returncode=1, stderr="ifconfig: denied"),
+            check=False,
+        )
+        self.assertFalse(ret)
+        self.assertIn("ifconfig: denied", err)
+
+    def test_route_refusal_is_a_failure(self):
+        # route(8) exits with 0 when the routing socket refuses the change
+        res = completed(stderr="route: writing to routing socket: exists")
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cmd(
+                [iproute2mac.SUDO, iproute2mac.ROUTE, "-n", "add", "x"], res
+            )
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_runs_without_sudo_as_root(self):
+        _, run, _, _ = self.run_cmd(
+            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+            completed(),
+            euid=0,
+        )
+        self.assertEqual(
+            run.call_args[0][0], [iproute2mac.IFCONFIG, "en0", "up"]
+        )
+
+    def test_rejects_an_empty_command(self):
+        for cmd, euid in [([], 501), ([iproute2mac.SUDO], 0)]:
+            with self.assertRaises(ValueError):
+                self.run_cmd(cmd, completed(), euid=euid)
+
 
 class TestIpModule(unittest.TestCase):
+    def test_link_show_unknown_device_exits_with_1(self):
+        err = io.StringIO()
+        with (
+            patch("ip.subprocess.run", return_value=completed(returncode=1)),
+            patch("sys.stderr", err),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            ip.do_link_show(
+                ["dev", "nope0"], -1, False, False, "none", False, False
+            )
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn('Device "nope0" does not exist.', err.getvalue())
+
+    def test_link_show_prints_state_like_iproute2(self):
+        buf = io.StringIO()
+        with (
+            patch(
+                "ip.subprocess.run",
+                return_value=completed(stdout=IFCONFIG_FIXTURE),
+            ),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_link_show([], -1, False, False, "none", False, False)
+        self.assertTrue(ok)
+        out = buf.getvalue()
+        self.assertIn(
+            "6: en0: <UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST,LOWER_UP>"
+            " mtu 1500 state UP",
+            out,
+        )
+        self.assertIn("1: lo0: <UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP>", out)
+        self.assertNotIn(" status ", out)
+
+    def test_link_stats_parses_netstat(self):
+        with patch(
+            "ip.subprocess.run",
+            return_value=completed(stdout=NETSTAT_IBDN_FIXTURE),
+        ):
+            stats = ip.link_stats()
+        self.assertEqual(sorted(stats), ["en0", "en1", "lo0"])
+        self.assertEqual(
+            stats["en0"],
+            {
+                "rx": {"bytes": 500000, "packets": 1000, "errors": 2},
+                "tx": {
+                    "bytes": 400000,
+                    "packets": 900,
+                    "errors": 1,
+                    "dropped": 3,
+                    "collisions": 0,
+                },
+            },
+        )
+
+    def test_link_stats_lines_like_iproute2(self):
+        with patch(
+            "ip.subprocess.run",
+            return_value=completed(stdout=NETSTAT_IBDN_FIXTURE),
+        ):
+            lines = ip.link_stats_lines(ip.link_stats()["lo0"])
+        self.assertEqual(
+            lines,
+            [
+                "    RX:  bytes packets errors",
+                "       2345678   12345      0 ",
+                "    TX:  bytes packets errors dropped collsns",
+                "       2345679   12346      0       0       0 ",
+            ],
+        )
+
+    def test_stats_option_counts_for_ip_only(self):
+        for flag in ["-s", "-stats", "-statistics"]:
+            opts = iproute2mac.parse_cli_options(
+                [flag, "-s", "link"], "ip", ip.do_help, allow_stats=True
+            )
+            self.assertEqual(opts["stats"], 2)
+        with (
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            iproute2mac.parse_cli_options(["-s", "link"], "bridge", ip.do_help)
+        self.assertEqual(ctx.exception.code, 255)
+
+    def test_link_show_prints_stats(self):
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == iproute2mac.NETSTAT:
+                return completed(stdout=NETSTAT_IBDN_FIXTURE)
+            return completed(stdout=IFCONFIG_FIXTURE)
+
+        buf = io.StringIO()
+        with (
+            patch("ip.SHOW_STATS", 1),
+            patch("ip.subprocess.run", side_effect=fake_run),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_link_show(
+                ["dev", "lo0"], -1, False, False, "none", False, False
+            )
+        self.assertTrue(ok)
+        out = buf.getvalue().splitlines()
+        rx = out.index("    RX:  bytes packets errors")
+        self.assertTrue(out[rx - 1].startswith("    link/loopback"))
+        self.assertEqual(out[rx + 1], "       2345678   12345      0 ")
+
     def test_route_replace_adds_when_delete_fails_and_preserves_blackhole(
         self,
     ):

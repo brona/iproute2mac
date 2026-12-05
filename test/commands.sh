@@ -106,8 +106,24 @@ $ip_cmd -c rou get 127.0.0.1
 
 ## add/delete
 
-$ip_cmd route add $ip_dest via $ip_via
+# like iproute2, silent on success when the output is not a terminal
+test -z "$($ip_cmd route add $ip_dest via $ip_via)"
 netstat -anr | grep "$ip_dest" | grep "$ip_via"
+
+$ip_cmd route delete $ip_dest via $ip_via
+! netstat -anr | grep "$ip_dest"
+
+IPROUTE2MAC_VERBOSE=1 $ip_cmd route add $ip_dest via $ip_via | grep "^Executing: "
+netstat -anr | grep "$ip_dest" | grep "$ip_via"
+
+# exit status 2 when the change is refused, without the usage
+set +e
+$ip_cmd route add $ip_dest via $ip_via 2>/tmp/iproute2mac-test.err
+rc=$?
+set -e
+test $rc -eq 2
+! grep -i "usage" /tmp/iproute2mac-test.err
+rm -f /tmp/iproute2mac-test.err
 
 $ip_cmd route delete $ip_dest via $ip_via
 ! netstat -anr | grep "$ip_dest"
@@ -213,6 +229,12 @@ $ip_cmd -j link show | tee | perl -MJSON -e 'decode_json(<STDIN>)'
 
 $ip_cmd -j -p link show dev lo0 | grep '"link_type": "loopback"'
 
+$ip_cmd link show dev lo0 | grep -E '^1: lo0: <.*LOWER_UP.*> mtu [0-9]+ state UNKNOWN$'
+
+$ip_cmd -j link show dev lo0 | grep '"LOWER_UP"'
+
+! $ip_cmd link show | grep ' status '
+
 $ip_cmd li sho | grep mtu
 
 $ip_cmd li ls | grep mtu
@@ -222,6 +244,24 @@ $ip_cmd lin lst | grep mtu
 ! $ip_cmd l s
 
 ! $ip_cmd link asdf
+
+set +e
+$ip_cmd link show dev iproute2mac0 2>/tmp/iproute2mac-test.err
+rc=$?
+set -e
+test $rc -eq 1
+grep -x 'Device "iproute2mac0" does not exist.' /tmp/iproute2mac-test.err
+rm -f /tmp/iproute2mac-test.err
+
+## statistics
+
+$ip_cmd -s link show dev lo0 | grep -E '^    RX:  +bytes +packets +errors$'
+$ip_cmd -s link show dev lo0 | grep -E '^    TX:  +bytes +packets +errors +dropped +collsns$'
+$ip_cmd -s link show dev lo0 | grep -A1 'RX:' | tail -1 | grep -E '^ +[0-9]+ +[0-9]+ +[0-9]+ $'
+$ip_cmd -stats link show dev lo0 | grep 'RX:'
+$ip_cmd -s addr show dev lo0 | grep 'TX:'
+$ip_cmd -j -s link show dev lo0 | grep -E '"stats64":\{"rx":\{"bytes":[0-9]+,"packets":[0-9]+,"errors":[0-9]+\},"tx":\{"bytes":[0-9]+,'
+! $ip_cmd link show dev lo0 | grep 'RX:'
 
 ## link brief format tests
 
