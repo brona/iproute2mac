@@ -28,6 +28,63 @@ def parse_ifconfig(res, af, address):
     )
 
 
+# "ip -s": show the statistics of the links
+SHOW_STATS = 0
+
+
+def link_stats():
+    """{macOS name: stats64} of the links, with the counters macOS has."""
+    res = subprocess.run([NETSTAT, "-ibdn"], capture_output=True, text=True)
+    stats = {}
+    # Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll Drop
+    for row in res.stdout.splitlines()[1:]:
+        cols = row.split()
+        if len(cols) < 11 or not cols[2].startswith("<Link#"):
+            continue
+        try:
+            ipkts, ierrs, ibytes, opkts, oerrs, obytes, coll, drop = [
+                int(c) for c in cols[-8:]
+            ]
+        except ValueError:
+            continue
+        # a link that is down has a "*" after its name
+        stats[cols[0].rstrip("*")] = {
+            "rx": {"bytes": ibytes, "packets": ipkts, "errors": ierrs},
+            "tx": {
+                "bytes": obytes,
+                "packets": opkts,
+                "errors": oerrs,
+                "dropped": drop,
+                "collisions": coll,
+            },
+        }
+    return stats
+
+
+def link_stats_lines(stats):
+    """The statistics of a link as iproute2 prints them."""
+    rx = ["bytes", "packets", "errors"]
+    tx = ["bytes", "packets", "errors", "dropped", "collisions"]
+    rows = [("RX", rx, stats["rx"]), ("TX", tx, stats["tx"])]
+    # the minimal widths of the columns of iproute2
+    widths = [10, 7, 6, 7, 7]
+    for _, keys, counters in rows:
+        for i, key in enumerate(keys):
+            widths[i] = max(widths[i], len(str(counters[key])))
+    lines = []
+    for tag, keys, counters in rows:
+        headers = ["collsns" if k == "collisions" else k for k in keys]
+        # "RX: " uses 4 columns of the first counter
+        cols = [widths[0] - 4] + widths[1:]
+        lines.append(
+            "    %s: " % tag
+            + " ".join(h.rjust(w) for h, w in zip(headers, cols))
+        )
+        values = ["%*d " % (w, counters[k]) for k, w in zip(keys, widths)]
+        lines.append("    " + "".join(values))
+    return lines
+
+
 def link_addr_show(
     argv, af, json_print, pretty_json, color, address, brief, oneline
 ):
@@ -58,6 +115,12 @@ def link_addr_show(
     # Filter out interfaces with no addresses of the requested family
     if address and af in (4, 6):
         links = [l for l in links if l.get("addr_info")]
+
+    if SHOW_STATS:
+        stats = link_stats()
+        for l in links:
+            if l["ifname"] in stats:
+                l["stats64"] = stats[l["ifname"]]
 
     if json_print:
         return json_dump(links, pretty_json)
@@ -128,6 +191,8 @@ def link_addr_show(
                         else ""
                     )
                 )
+                if "stats64" in l:
+                    lines += link_stats_lines(l["stats64"])
                 print(output_separator.join(lines))
 
             for a in l.get("addr_info", []):
@@ -859,11 +924,19 @@ cmds = [
 
 @help_msg(do_help)
 def main(argv):
+    global SHOW_STATS
     opts = parse_cli_options(
-        argv, "ip", do_help, allow_af=True, allow_brief=True, allow_batch=True
+        argv,
+        "ip",
+        do_help,
+        allow_af=True,
+        allow_brief=True,
+        allow_batch=True,
+        allow_stats=True,
     )
     if opts is None or not argv:
         return False
+    SHOW_STATS = opts["stats"]
 
     color_scheme = get_color_scheme(opts["color_mode"], opts["json_print"])
 
