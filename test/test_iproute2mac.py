@@ -115,6 +115,33 @@ class TestIproute2macHelpers(unittest.TestCase):
         self.assertEqual(br["bridge"]["members"][0]["ifname"], "en0")
         self.assertEqual(br["bridge"]["members"][0]["cost"], 20000)
 
+    def test_addr_scope_like_iproute2(self):
+        for local, scope in [
+            ("127.0.0.1", "host"),
+            ("::1", "host"),
+            ("fe80::1", "link"),
+            ("169.254.1.2", "link"),
+            ("192.168.1.10", "global"),
+            ("2001:db8::1", "global"),
+        ]:
+            self.assertEqual(iproute2mac.addr_scope(local), scope, local)
+
+    def test_parse_ifconfig_links_sets_the_scope(self):
+        links = {
+            l["ifname"]: l
+            for l in iproute2mac.parse_ifconfig_links(
+                IFCONFIG_FIXTURE, address=True
+            )
+        }
+        self.assertEqual(
+            [a["scope"] for a in links["lo0"]["addr_info"]],
+            ["host", "host", "link"],
+        )
+        self.assertEqual(
+            [a["scope"] for a in links["en0"]["addr_info"]],
+            ["global", "link"],
+        )
+
     def test_parse_ifconfig_links_operstate_and_carrier(self):
         links = {
             l["ifname"]: l
@@ -247,6 +274,41 @@ class TestIpModule(unittest.TestCase):
         )
         self.assertIn("1: lo0: <UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP>", out)
         self.assertNotIn(" status ", out)
+
+    def addr_show(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch(
+                "ip.subprocess.run",
+                return_value=completed(stdout=IFCONFIG_FIXTURE),
+            ),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            ok = ip.do_addr_show(argv, -1, False, False, "none", False, False)
+        return ok, out.getvalue(), err.getvalue()
+
+    def test_addr_show_prints_the_scope(self):
+        ok, out, _ = self.addr_show([])
+        self.assertTrue(ok)
+        self.assertIn("    inet 127.0.0.1/8 scope host", out)
+        self.assertIn("    inet6 fe80::1/64 scope link", out)
+        self.assertIn(
+            "    inet 192.168.1.10/24 brd 192.168.1.255 scope global", out
+        )
+
+    def test_addr_show_to_prefix(self):
+        ok, out, _ = self.addr_show(["to", "127.0.0.0/8"])
+        self.assertTrue(ok)
+        self.assertIn("inet 127.0.0.1/8", out)
+        self.assertNotIn("inet6", out)
+        self.assertNotIn("en0", out)
+
+    def test_addr_show_to_invalid_prefix(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self.addr_show(["to", "asdf"])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertFalse(self.addr_show(["dev", "lo0", "to"])[0])
 
     def test_link_stats_parses_netstat(self):
         with patch(
