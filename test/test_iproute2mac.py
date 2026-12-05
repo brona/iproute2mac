@@ -78,6 +78,19 @@ lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384 index 1
 \tinet6 2001:db8:ffff::1 prefixlen 128
 """
 
+NDP_AN_FIXTURE = """\
+Neighbor                        Linklayer Address  Netif Expire    St Flgs Prbs
+fe80::1%lo0                     (incomplete)         lo0 permanent R
+2001:db8:231::1                 2:0:0:0:2:31      feth0 permanent R
+fe80::2%feth0                   2:0:0:0:2:36      feth0 23h59m58s S R
+"""
+
+ARP_AN_FIXTURE = """\
+? (192.0.2.232) at 2:0:0:0:2:32 on feth0 ifscope permanent [ethernet]
+? (192.0.2.233) at 2:0:0:0:2:37 on feth0 ifscope [ethernet]
+? (192.0.2.240) at (incomplete) on feth0 ifscope [ethernet]
+"""
+
 NETWORKSETUP_FIXTURE = """\
 Hardware Port: Thunderbolt Bridge
 Device: bridge0
@@ -498,7 +511,18 @@ class TestIpModule(unittest.TestCase):
         mock_err.assert_called_once_with("ndp failed")
 
     def test_neigh_flush_propagates_failure(self):
-        with patch("ip.execute_cmd", return_value=False):
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == iproute2mac.IFCONFIG:
+                return completed(stdout="lo0 en0\n")
+            return completed(
+                stdout="? (192.0.2.5) at 2:0:0:0:0:5 on en0 ifscope "
+                "[ethernet]\n"
+            )
+
+        with (
+            patch("ip.subprocess.run", side_effect=fake_run),
+            patch("ip.execute_cmd", return_value=False),
+        ):
             self.assertFalse(ip.do_neigh_flush(["dev", "en0"], 4))
 
 
@@ -800,6 +824,238 @@ class TestIpRoute(unittest.TestCase):
             ok = ip.do_route_list([], -1, False, False, "none")
         self.assertTrue(ok)
         self.assertEqual(buf.getvalue(), "unreachable 192.0.2.0/24\n")
+
+
+class TestIpNeigh(unittest.TestCase):
+    def setUp(self):
+        self.cmds = []
+        self.ndp = NDP_AN_FIXTURE
+        self.route_dev = "feth0"
+
+    def fake_run(self, cmd, **kwargs):
+        if cmd[0] == iproute2mac.IFCONFIG:
+            return completed(stdout="lo0 en0 feth0 feth1\n")
+        if cmd[0] == iproute2mac.NDP:
+            return completed(stdout=self.ndp)
+        if cmd[0] == iproute2mac.ARP:
+            return completed(stdout=ARP_AN_FIXTURE)
+        return completed(stdout="  interface: %s\n" % self.route_dev)
+
+    def fake_exec(self, cmd, check=True):
+        self.cmds.append(cmd[1:])
+        return True
+
+    def run_ip(self, func, *args):
+        with (
+            patch("ip.subprocess.run", side_effect=self.fake_run),
+            patch("ip.execute_cmd", side_effect=self.fake_exec),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            return func(*args)
+
+    def assert_exit(self, code, func, *args):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_ip(func, *args)
+        self.assertEqual(ctx.exception.code, code)
+
+    def test_mac_linux(self):
+        self.assertEqual(ip.mac_linux("2:0:0:0:2:a"), "02:00:00:00:02:0a")
+        self.assertEqual(ip.mac_linux("(incomplete)"), "(incomplete)")
+
+    def test_neigh_list_states(self):
+        neighs = self.run_ip(ip.neigh_list, -1)
+        states = {
+            nb["dst"]: (nb.get("lladdr"), nb["state"][0]) for nb in neighs
+        }
+        self.assertEqual(
+            states,
+            {
+                # the address of macOS on lo0
+                "fe80::1": (None, "PERMANENT"),
+                "2001:db8:231::1": ("02:00:00:00:02:31", "PERMANENT"),
+                "fe80::2": ("02:00:00:00:02:36", "STALE"),
+                "192.0.2.232": ("02:00:00:00:02:32", "PERMANENT"),
+                "192.0.2.233": ("02:00:00:00:02:37", "REACHABLE"),
+                "192.0.2.240": (None, "INCOMPLETE"),
+            },
+        )
+        router = [nb for nb in neighs if nb["dst"] == "fe80::2"][0]
+        self.assertIn("router", router)
+
+    def test_flush_keeps_the_permanent_entries(self):
+        self.assertTrue(self.run_ip(ip.do_neigh_flush, ["dev", "feth0"], -1))
+        self.assertEqual(
+            self.cmds,
+            [
+                [iproute2mac.NDP, "-d", "fe80::2%feth0"],
+                [iproute2mac.ARP, "-d", "192.0.2.233", "ifscope", "feth0"],
+                [iproute2mac.ARP, "-d", "192.0.2.240", "ifscope", "feth0"],
+            ],
+        )
+        self.assert_exit(1, ip.do_neigh_flush, [], -1)
+
+    def test_add_change_replace_del_ipv4(self):
+        self.run_ip(
+            ip.do_neigh_modify,
+            "add",
+            [
+                "192.0.2.9",
+                "lladdr",
+                "02:00:00:00:00:09",
+                "dev",
+                "feth0",
+                "nud",
+                "reachable",
+            ],
+            -1,
+        )
+        self.run_ip(
+            ip.do_neigh_modify,
+            "replace",
+            ["192.0.2.232", "lladdr", "02:00:00:00:00:0a", "dev", "feth0"],
+            -1,
+        )
+        self.run_ip(
+            ip.do_neigh_modify, "del", ["192.0.2.232", "dev", "feth0"], -1
+        )
+        self.assertEqual(
+            self.cmds,
+            [
+                [
+                    iproute2mac.ARP,
+                    "-s",
+                    "192.0.2.9",
+                    "02:00:00:00:00:09",
+                    "temp",
+                    "ifscope",
+                    "feth0",
+                ],
+                [
+                    iproute2mac.ARP,
+                    "-s",
+                    "192.0.2.232",
+                    "02:00:00:00:00:0a",
+                    "ifscope",
+                    "feth0",
+                ],
+                [iproute2mac.ARP, "-d", "192.0.2.232", "ifscope", "feth0"],
+            ],
+        )
+
+    def test_modify_errors(self):
+        lladdr = ["lladdr", "02:00:00:00:00:09"]
+        dev = ["dev", "feth0"]
+        # like iproute2
+        self.assert_exit(
+            2, ip.do_neigh_modify, "add", ["192.0.2.232"] + lladdr + dev, -1
+        )
+        self.assert_exit(2, ip.do_neigh_modify, "del", ["192.0.2.9"] + dev, -1)
+        self.assert_exit(
+            2, ip.do_neigh_modify, "change", ["192.0.2.9"] + lladdr + dev, -1
+        )
+        self.assert_exit(255, ip.do_neigh_modify, "add", ["192.0.2.9"], -1)
+        self.assert_exit(
+            1,
+            ip.do_neigh_modify,
+            "add",
+            ["192.0.2.9"] + lladdr + ["dev", "nope0"],
+            -1,
+        )
+        # what macOS cannot do
+        self.assert_exit(
+            255, ip.do_neigh_modify, "add", ["192.0.2.9"] + dev, -1
+        )
+        self.assert_exit(
+            255,
+            ip.do_neigh_modify,
+            "add",
+            ["192.0.2.9"] + lladdr + dev + ["nud", "noarp"],
+            -1,
+        )
+        self.assert_exit(
+            255,
+            ip.do_neigh_modify,
+            "add",
+            ["192.0.2.9"] + lladdr + dev + ["extern_learn"],
+            -1,
+        )
+
+    def test_add_ipv6(self):
+        added = NDP_AN_FIXTURE + (
+            "2001:db8:231::5                 2:0:0:0:0:5       feth0 "
+            "permanent R\n"
+        )
+        self.ndp = NDP_AN_FIXTURE
+        calls = []
+
+        def fake_exec(cmd, check=True):
+            calls.append(cmd[1:])
+            self.ndp = added
+            return True
+
+        with (
+            patch("ip.subprocess.run", side_effect=self.fake_run),
+            patch("ip.execute_cmd", side_effect=fake_exec),
+        ):
+            self.assertTrue(
+                ip.do_neigh_modify(
+                    "add",
+                    [
+                        "2001:db8:231::5",
+                        "lladdr",
+                        "02:00:00:00:00:05",
+                        "dev",
+                        "feth0",
+                    ],
+                    -1,
+                )
+            )
+        self.assertEqual(
+            calls,
+            [[iproute2mac.NDP, "-s", "2001:db8:231::5", "02:00:00:00:00:05"]],
+        )
+        # ndp(8) puts the neighbour on the interface of the route
+        self.route_dev = "en0"
+        self.assert_exit(
+            255,
+            ip.do_neigh_modify,
+            "add",
+            ["2001:db8:1::5", "lladdr", "02:00:00:00:00:05", "dev", "feth0"],
+            -1,
+        )
+
+    def test_add_ipv6_deletes_the_empty_clone(self):
+        empty = NDP_AN_FIXTURE + (
+            "fe80::5%feth0                   (incomplete)      feth0 "
+            "permanent R\n"
+        )
+        full = NDP_AN_FIXTURE + (
+            "fe80::5%feth0                   2:0:0:0:0:5       feth0 "
+            "permanent R\n"
+        )
+        calls = []
+
+        def fake_exec(cmd, check=True):
+            calls.append(cmd[1:])
+            self.ndp = empty if cmd[2] == "-s" else full
+            return True
+
+        with (
+            patch("ip.subprocess.run", side_effect=self.fake_run),
+            patch("ip.execute_cmd", side_effect=fake_exec),
+        ):
+            ip.do_neigh_modify(
+                "add",
+                ["fe80::5", "lladdr", "02:00:00:00:00:05", "dev", "feth0"],
+                -1,
+            )
+        self.assertEqual(
+            calls,
+            [
+                [iproute2mac.NDP, "-s", "fe80::5%feth0", "02:00:00:00:00:05"],
+                [iproute2mac.NDP, "-d", "fe80::5%feth0"],
+            ],
+        )
 
 
 class TestBridgeModule(unittest.TestCase):
