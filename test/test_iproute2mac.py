@@ -68,6 +68,16 @@ en0        1500  <Link#6>      00:11:22:33:44:55   1000     2     500000      90
 en1*       1500  <Link#7>      00:11:22:33:44:66      0     0          0        0     0          0     0   0
 """
 
+IFCONFIG_LO_FIXTURE = """\
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384 index 1
+\tinet 127.0.0.1 netmask 0xff000000
+\tinet 192.0.2.201 netmask 0xffffffff
+\tinet 192.0.2.202 netmask 0xffffffff
+\tinet6 ::1 prefixlen 128
+\tinet6 fe80::1%lo0 prefixlen 64 scopeid 0x1
+\tinet6 2001:db8:ffff::1 prefixlen 128
+"""
+
 NETWORKSETUP_FIXTURE = """\
 Hardware Port: Thunderbolt Bridge
 Device: bridge0
@@ -481,6 +491,154 @@ class TestIpModule(unittest.TestCase):
     def test_neigh_flush_propagates_failure(self):
         with patch("ip.execute_cmd", return_value=False):
             self.assertFalse(ip.do_neigh_flush(["dev", "en0"], 4))
+
+
+class TestIpAddr(unittest.TestCase):
+    def run_ip(self, func, argv, stdout=IFCONFIG_LO_FIXTURE, af=-1, **kw):
+        cmds = []
+
+        def fake_exec(cmd, check=True):
+            cmds.append(cmd)
+            return True
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == iproute2mac.SYSCTL:
+                return completed(stdout="1\n")
+            return completed(stdout=stdout)
+
+        err = io.StringIO()
+        with (
+            patch("ip.execute_cmd", side_effect=fake_exec),
+            patch("ip.subprocess.run", side_effect=fake_run),
+            patch("sys.stderr", err),
+        ):
+            ret = func(argv, af, **kw)
+        return ret, cmds, err.getvalue()
+
+    def assert_exit(self, code, func, argv, **kw):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_ip(func, argv, **kw)
+        self.assertEqual(ctx.exception.code, code)
+
+    def test_not_implemented_exits_255(self):
+        err = io.StringIO()
+        with patch("sys.stderr", err), self.assertRaises(SystemExit) as ctx:
+            iproute2mac.not_implemented("x", "macOS has no x")
+        self.assertEqual(ctx.exception.code, 255)
+        self.assertIn(
+            '"x" is not implemented, macOS has no x.', err.getvalue()
+        )
+
+    def test_add_a_host_address(self):
+        ret, cmds, _ = self.run_ip(ip.do_addr_add, ["192.0.2.5", "dev", "lo0"])
+        self.assertTrue(ret)
+        self.assertEqual(
+            cmds,
+            [
+                [
+                    iproute2mac.SUDO,
+                    iproute2mac.IFCONFIG,
+                    "lo0",
+                    "add",
+                    "192.0.2.5/32",
+                ]
+            ],
+        )
+
+    def test_add_an_existing_address_exits_2(self):
+        self.assert_exit(2, ip.do_addr_add, ["192.0.2.201/32", "dev", "lo0"])
+
+    def test_replace_and_change_like_linux(self):
+        for verb in ["replace", "change"]:
+            # an existing address and, like Linux, a missing one
+            for local in ["192.0.2.201/32", "192.0.2.9/32"]:
+                ret, cmds, _ = self.run_ip(
+                    ip.do_addr_add, [local, "dev", "lo0"], verb=verb
+                )
+                self.assertTrue(ret)
+                self.assertEqual(cmds[0][-2:], ["add", local])
+
+    def test_add_ipv6_lifetimes_and_broadcast(self):
+        _, cmds, _ = self.run_ip(
+            ip.do_addr_add,
+            [
+                "2001:db8::5/64",
+                "dev",
+                "lo0",
+                "valid_lft",
+                "3600",
+                "preferred_lft",
+                "forever",
+            ],
+        )
+        self.assertEqual(
+            cmds[-1][-4:], ["add", "2001:db8::5/64", "vltime", "3600"]
+        )
+        _, cmds, _ = self.run_ip(
+            ip.do_addr_add,
+            ["192.0.2.7/24", "brd", "192.0.2.255", "dev", "lo0"],
+        )
+        self.assertEqual(cmds[-1][-2:], ["broadcast", "192.0.2.255"])
+
+    def test_nodad_restores_the_dad_count(self):
+        _, cmds, _ = self.run_ip(
+            ip.do_addr_add, ["2001:db8::6/64", "dev", "lo0", "nodad"]
+        )
+        sysctl = [c[-1] for c in cmds if c[1] == iproute2mac.SYSCTL]
+        self.assertEqual(
+            sysctl,
+            ["net.inet6.ip6.dad_count=0", "net.inet6.ip6.dad_count=1"],
+        )
+
+    def test_add_not_implemented_cases_exit_255(self):
+        for extra in [
+            ["valid_lft", "60"],
+            ["noprefixroute"],
+            ["label", "lo0:1"],
+            ["scope", "link"],
+        ]:
+            self.assert_exit(
+                255, ip.do_addr_add, ["192.0.2.8/32", "dev", "lo0"] + extra
+            )
+        ret, _, _ = self.run_ip(
+            ip.do_addr_add, ["192.0.2.8/32", "dev", "lo0", "scope", "global"]
+        )
+        self.assertTrue(ret)
+
+    def test_add_without_dev_exits_1(self):
+        self.assert_exit(1, ip.do_addr_add, ["192.0.2.8/32"])
+
+    def test_flush_by_scope_and_prefix(self):
+        _, cmds, _ = self.run_ip(
+            ip.do_addr_flush,
+            ["dev", "lo0", "scope", "global", "to", "192.0.2.0/24"],
+        )
+        self.assertEqual(
+            [c[3:] for c in cmds],
+            [
+                ["inet", "192.0.2.201", "delete"],
+                ["inet", "192.0.2.202", "delete"],
+            ],
+        )
+        _, cmds, _ = self.run_ip(ip.do_addr_flush, ["lo0", "scope", "254"])
+        self.assertEqual([c[4] for c in cmds], ["127.0.0.1", "::1"])
+        _, cmds, _ = self.run_ip(ip.do_addr_flush, ["lo0"], af=6)
+        self.assertEqual(
+            [c[4] for c in cmds], ["::1", "fe80::1", "2001:db8:ffff::1"]
+        )
+
+    def test_flush_errors(self):
+        self.assert_exit(1, ip.do_addr_flush, [])
+        self.assertFalse(
+            self.run_ip(ip.do_addr_flush, ["lo0", "scope", "galaxy"])[0]
+        )
+        with (
+            patch("ip.subprocess.run", return_value=completed(returncode=1)),
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            ip.do_addr_flush(["dev", "nope0"], -1)
+        self.assertEqual(ctx.exception.code, 1)
 
 
 class TestBridgeModule(unittest.TestCase):
