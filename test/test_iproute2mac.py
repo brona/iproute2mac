@@ -21,6 +21,7 @@ import bridge  # noqa: E402
 import ip  # noqa: E402
 import iproute2mac  # noqa: E402
 import ss  # noqa: E402
+import tc  # noqa: E402
 
 IFCONFIG_FIXTURE = """\
 lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384 index 1
@@ -1349,6 +1350,207 @@ class TestIpLink(unittest.TestCase):
         self.cmds = []
         self.run_ip(ip.do_addr_del, ["192.0.2.1/24", "dev", "d0"], -1)
         self.assertEqual(self.cmds[0][1], "feth0")
+
+
+class TestTc(unittest.TestCase):
+    def setUp(self):
+        for f in [iproute2mac.NAMES_FILE, tc.TC_FILE]:
+            if os.path.exists(f):
+                os.remove(f)
+        self.cmds = []
+
+    def fake_root(self, cmd, input=None):
+        self.cmds.append(cmd if input is None else cmd + [input])
+        return "Token : 42\n" if cmd == [tc.PFCTL, "-E"] else ""
+
+    def run_tc(self, func, *args):
+        with (
+            patch("tc.root_cmd", side_effect=self.fake_root),
+            patch("tc.socket.if_nametoindex", return_value=20),
+            patch(
+                "tc.subprocess.run",
+                return_value=completed(stdout="lo0 en0\n"),
+            ),
+            patch("iproute2mac.os.geteuid", return_value=0),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            return func(*args)
+
+    def assert_exit(self, code, func, *args):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_tc(func, *args)
+        self.assertEqual(ctx.exception.code, code)
+
+    def qdiscs(self):
+        return tc.tc_load()["links"].get("en0", {}).get("qdiscs", [])
+
+    def test_units(self):
+        self.assertEqual(tc.parse_unit("10ms", tc.TIME_UNITS, "delay"), 10000)
+        self.assertEqual(tc.parse_unit("1Mbit", tc.RATE_UNITS, "rate"), 1e6)
+        self.assertEqual(tc.parse_unit("32kb", tc.SIZE_UNITS, "burst"), 32768)
+        self.assertEqual(tc.format_time(20000), "20ms")
+        self.assertEqual(tc.format_time(1500), "1500us")
+        self.assertEqual(tc.format_rate(100000), "100Kbit")
+        self.assert_exit(1, tc.parse_unit, "fast", tc.RATE_UNITS, "rate")
+
+    def test_netem_and_tbf_options(self):
+        self.assertEqual(
+            tc.parse_netem(["delay", "10ms", "loss", "random", "1%"]),
+            {"delay": 10000, "loss": 1.0},
+        )
+        self.assertEqual(
+            tc.parse_tbf(
+                ["rate", "1mbit", "burst", "10kb", "latency", "50ms"]
+            ),
+            {"rate": 1e6, "burst": 10240, "latency": 50000},
+        )
+        # what dummynet cannot do
+        for argv in [
+            ["delay", "10ms", "2ms"],
+            ["loss", "1%", "25%"],
+            ["loss", "state", "1"],
+            ["duplicate", "1%"],
+        ]:
+            self.assert_exit(255, tc.parse_netem, argv)
+        self.assert_exit(1, tc.parse_tbf, ["rate", "1mbit"])
+        self.assert_exit(1, tc.parse_tbf, ["rate", "1mbit", "burst", "1kb"])
+
+    def test_pipe_config(self):
+        netem = {"kind": "netem", "params": {"delay": 10000, "loss": 1.0}}
+        tbf = {
+            "kind": "tbf",
+            "params": {"rate": 1e5, "burst": 3036, "limit": 1518},
+        }
+        self.assertEqual(
+            tc.pipe_config([netem, tbf]),
+            ["bw", "100000", "delay", "10", "plr", "0.01", "queue", "2Kbytes"],
+        )
+        netem["params"]["delay"] = 1500
+        self.assert_exit(255, tc.pipe_config, [netem])
+
+    def test_add_change_delete(self):
+        self.run_tc(
+            tc.do_qdisc_modify,
+            "add",
+            ["dev", "en0", "root", "handle", "1:0", "netem", "delay", "10ms"],
+        )
+        self.run_tc(
+            tc.do_qdisc_modify,
+            "add",
+            [
+                "dev",
+                "en0",
+                "parent",
+                "1:",
+                "handle",
+                "2",
+                "tbf",
+                "rate",
+                "1mbit",
+                "burst",
+                "10kb",
+                "limit",
+                "10kb",
+            ],
+        )
+        # like tc, a qdisc handle is its major
+        self.assertEqual(
+            [(q["kind"], q["handle"], q["parent"]) for q in self.qdiscs()],
+            [("netem", "1:", "root"), ("tbf", "2:", "1:")],
+        )
+        pipe = "%d" % (tc.PIPE_BASE + 20)
+        self.assertIn(
+            [
+                tc.PFCTL,
+                "-a",
+                tc.PF_ANCHOR,
+                "-f",
+                "-",
+                "dummynet out quick on en0 all pipe %s\n" % pipe,
+            ],
+            self.cmds,
+        )
+        self.assertIn([tc.PFCTL, "-E"], self.cmds)
+        self.assertEqual(tc.tc_load()["token"], "42")
+        # like tc
+        self.assert_exit(
+            2,
+            tc.do_qdisc_modify,
+            "add",
+            ["dev", "en0", "root", "netem", "delay", "20ms"],
+        )
+        self.assert_exit(
+            2,
+            tc.do_qdisc_modify,
+            "change",
+            [
+                "dev",
+                "en0",
+                "root",
+                "tbf",
+                "rate",
+                "1mbit",
+                "burst",
+                "1kb",
+                "limit",
+                "1kb",
+            ],
+        )
+        self.assert_exit(
+            255,
+            tc.do_qdisc_modify,
+            "replace",
+            ["dev", "en0", "parent", "1:", "netem", "delay", "20ms"],
+        )
+        # deleting a qdisc deletes its child, and pf stops when no link has
+        # a qdisc
+        self.cmds = []
+        self.run_tc(tc.do_qdisc_modify, "delete", ["dev", "en0", "root"])
+        self.assertEqual(self.qdiscs(), [])
+        self.assertEqual(
+            self.cmds,
+            [
+                [tc.DNCTL, "pipe", pipe, "delete"],
+                [tc.PFCTL, "-a", tc.PF_ANCHOR, "-F", "all"],
+                [tc.PFCTL, "-X", "42"],
+            ],
+        )
+        self.assert_exit(
+            2, tc.do_qdisc_modify, "delete", ["dev", "en0", "root"]
+        )
+
+    def test_errors(self):
+        self.assert_exit(
+            1, tc.do_qdisc_modify, "add", ["root", "netem", "delay", "10ms"]
+        )
+        self.assert_exit(
+            255, tc.do_qdisc_modify, "add", ["dev", "en0", "root", "prio"]
+        )
+        self.assert_exit(255, tc.do_filter, [], False, False)
+        with (
+            patch("tc.socket.if_nametoindex", side_effect=OSError),
+            patch("tc.subprocess.run", return_value=completed()),
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            tc.do_qdisc_modify(
+                "add", ["dev", "nope0", "root", "netem", "delay", "10ms"]
+            )
+        self.assertEqual(ctx.exception.code, 1)
+
+    def test_show(self):
+        self.run_tc(
+            tc.do_qdisc_modify,
+            "add",
+            ["dev", "en0", "root", "netem", "delay", "10ms", "loss", "1%"],
+        )
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            self.run_tc(tc.do_qdisc_show, [], False, False)
+        self.assertEqual(
+            out.getvalue(),
+            "qdisc netem 8001: dev en0 root delay 10ms loss 1%\n",
+        )
 
 
 class TestBridgeModule(unittest.TestCase):
