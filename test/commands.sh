@@ -387,6 +387,91 @@ $ip_cmd -s addr show dev lo0 | grep 'TX:'
 $ip_cmd -j -s link show dev lo0 | grep -E '"stats64":\{"rx":\{"bytes":[0-9]+,"packets":[0-9]+,"errors":[0-9]+\},"tx":\{"bytes":[0-9]+,'
 ! $ip_cmd link show dev lo0 | grep 'RX:'
 
+## add/del, master
+
+nfeth=$(ifconfig -l | tr ' ' '\n' | grep -c '^feth' || true)
+$ip_cmd link add ipr2mdummy0 type dummy
+$ip_cmd link show dev ipr2mdummy0 | grep -E '^[0-9]+: ipr2mdummy0: <.*> mtu 1500 state DOWN$'
+$ip_cmd link show dev ipr2mdummy0 | grep -E '^    altname feth[0-9]+$'
+$ip_cmd -j link show dev ipr2mdummy0 | grep '"ifname":"ipr2mdummy0"'
+# a random locally administered address, not the one of every feth
+$ip_cmd link show dev ipr2mdummy0 | grep -E 'link/ether [0-9a-f][26ae]:'
+! $ip_cmd link show dev ipr2mdummy0 | grep 'link/ether 66:65:74:68'
+$ip_cmd link set dev ipr2mdummy0 up
+$ip_cmd link show dev ipr2mdummy0 | grep -E 'LOWER_UP.* state UP$'
+$ip_cmd addr add 192.0.2.211/24 dev ipr2mdummy0
+$ip_cmd addr show dev ipr2mdummy0 | grep 'inet 192.0.2.211/24'
+$ip_cmd route show | grep 'dev ipr2mdummy0'
+$ip_cmd -s link show dev ipr2mdummy0 | grep 'RX:'
+! $ip_cmd link add ipr2mdummy0 type dummy
+$ip_cmd link del ipr2mdummy0
+! $ip_cmd link show dev ipr2mdummy0
+test "$(ifconfig -l | tr ' ' '\n' | grep -c '^feth' || true)" -eq "$nfeth"
+
+# deleting a dummy by its macOS name deletes its hidden peer too
+$ip_cmd link add ipr2mdummy1 type dummy
+kdev=$($ip_cmd link show dev ipr2mdummy1 | awk '/altname/ {print $2}')
+$ip_cmd link del $kdev
+! $ip_cmd link show dev ipr2mdummy1
+test "$(ifconfig -l | tr ' ' '\n' | grep -c '^feth' || true)" -eq "$nfeth"
+
+$ip_cmd link add ipr2mveth0 type veth peer name ipr2mveth1
+$ip_cmd link set ipr2mveth0 up
+$ip_cmd link set ipr2mveth1 up
+$ip_cmd link show dev ipr2mveth1 | grep 'LOWER_UP'
+$ip_cmd link add link ipr2mveth0 name ipr2mveth0.100 type vlan id 100
+$ip_cmd link set dev ipr2mveth0.100 up
+$ip_cmd -j link show dev ipr2mveth0.100 | grep '"ifname":"ipr2mveth0.100"'
+$ip_cmd link add name ipr2mbr0 type bridge stp_state 0
+$ip_cmd link set ipr2mveth1 master ipr2mbr0
+$bridge_cmd link show | grep 'ipr2mveth1: .* master ipr2mbr0 '
+$ip_cmd link set ipr2mveth1 nomaster
+! $bridge_cmd link show | grep 'ipr2mveth1'
+$ip_cmd link del ipr2mbr0
+$ip_cmd link del ipr2mveth0.100
+$ip_cmd link del dev ipr2mveth0
+! $ip_cmd link show dev ipr2mveth1
+
+# without a peer name, the first free vethN
+vpeer=0
+while $ip_cmd link show dev veth$vpeer >/dev/null 2>&1; do vpeer=$((vpeer + 1)); done
+$ip_cmd link add ipr2mveth2 type veth
+$ip_cmd link show dev veth$vpeer
+$ip_cmd link del ipr2mveth2
+! $ip_cmd link show dev veth$vpeer
+
+$ip_cmd link add ipr2mbond0 type bond mode 802.3ad
+$ip_cmd link del ipr2mbond0
+
+! $ip_cmd link add link ipr2mnone0 name ipr2mvlan0 type vlan id 100
+# a failed add leaves no interface: lo0 cannot have a VLAN
+nvlan=$(ifconfig -l | tr ' ' '\n' | grep -c '^vlan' || true)
+! $ip_cmd link add link lo0 name ipr2mvlan0 type vlan id 100
+! $ip_cmd link show dev ipr2mvlan0
+test "$(ifconfig -l | tr ' ' '\n' | grep -c '^vlan' || true)" -eq "$nvlan"
+
+# a new name gets an interface that no other name had, a name given again
+# its former interface
+$ip_cmd link add ipr2mdumA type dummy
+kdevA=$($ip_cmd link show dev ipr2mdumA | awk '/altname/ {print $2}')
+$ip_cmd link del ipr2mdumA
+$ip_cmd link add ipr2mdumB type dummy
+test "$($ip_cmd link show dev ipr2mdumB | awk '/altname/ {print $2}')" != "$kdevA"
+$ip_cmd link add ipr2mdumA type dummy
+test "$($ip_cmd link show dev ipr2mdumA | awk '/altname/ {print $2}')" = "$kdevA"
+$ip_cmd link del ipr2mdumA
+$ip_cmd link del ipr2mdumB
+# the name of a macOS interface gets that interface
+$ip_cmd link add $kdevA type dummy
+$ip_cmd link show dev $kdevA | grep -E "^[0-9]+: $kdevA: "
+! $ip_cmd link show dev $kdevA | grep altname
+$ip_cmd link del $kdevA
+
+! $ip_cmd link add ipr2mvrf0 type vrf table 10
+! $ip_cmd link add ipr2mtoolongname0 type dummy
+! $ip_cmd link set dev lo0 name ipr2mlo
+! $ip_cmd link del ipr2mnone0
+
 ## link brief format tests
 
 # Test basic -br link show
