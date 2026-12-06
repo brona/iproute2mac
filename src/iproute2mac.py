@@ -10,6 +10,7 @@
   Copyright (c) 2015 Bronislav Robenek <brona@robenek.me>
 """
 
+import ipaddress
 import json
 import os
 import random
@@ -29,6 +30,7 @@ ROUTE = "/sbin/route"
 NETSTAT = "/usr/sbin/netstat"
 NDP = "/usr/sbin/ndp"
 ARP = "/usr/sbin/arp"
+SYSCTL = "/usr/sbin/sysctl"
 NETWORKSETUP = "/usr/sbin/networksetup"
 
 HELP_ADDENDUM = """iproute2mac
@@ -38,31 +40,133 @@ Provided functionality is limited and command output is not fully compatible wit
 For advanced usage use netstat, ifconfig, ndp, arp, route and networksetup directly."""  # noqa: E501
 
 
+VERBOSE = sys.stdout.isatty() or bool(os.environ.get("IPROUTE2MAC_VERBOSE"))
+
+
 # Helper functions
 def perror(*args):
     print(*args, file=sys.stderr)
 
 
-def execute_cmd(cmd):
+def execute_cmd(cmd, check=True):
+    """Run a command changing the system.
+
+    On failure, print its error and exit with status 2 like iproute2 when the
+    kernel refuses a change, unless check is False: then return False, the
+    failure being expected.
+    """
     if not isinstance(cmd, list):
         raise TypeError(
             "execute_cmd requires a list of argument strings, got %s"
             % type(cmd).__name__
         )
-    print("Executing: %s" % " ".join(cmd))
+    if cmd[:1] == [SUDO] and os.geteuid() == 0:
+        cmd = cmd[1:]
+    if not cmd or cmd == [SUDO]:
+        raise ValueError("execute_cmd requires a command")
+    if VERBOSE:
+        print("Executing: %s" % " ".join(cmd))
     res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode == 0:
-        if res.stderr:
-            perror(res.stderr.strip())
-        if res.stdout:
-            print(res.stdout, end="")
+    # route(8) exits with 0 when the routing socket refuses the change
+    tool = cmd[1] if cmd[0] == SUDO else cmd[0]
+    refused = tool == ROUTE and "writing to routing socket" in res.stderr
+    if res.returncode == 0 and not refused:
+        if VERBOSE:
+            if res.stderr:
+                perror(res.stderr.strip())
+            if res.stdout:
+                print(res.stdout, end="")
         return True
-    else:
+    if check or VERBOSE:
         if res.stderr:
             perror(res.stderr.strip())
         if res.stdout:
             perror(res.stdout.strip())
-        return False
+    if check:
+        exit(2)
+    return False
+
+
+def not_implemented(what, why):
+    perror('iproute2mac: "%s" is not implemented, %s.' % (what, why))
+    exit(255)
+
+
+RUNDIR = os.environ.get("IPROUTE2MAC_RUNDIR", "/var/run/iproute2mac")
+NAMES_FILE = os.path.join(RUNDIR, "names.json")
+UNITS_FILE = os.path.join(RUNDIR, "units.json")
+
+
+def load_state(path):
+    """A state that iproute2mac saved in RUNDIR, {} when there is none."""
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    """
+    Save a state of iproute2mac in RUNDIR, as root. A temporary file renamed
+    to path replaces it at once: a reader never gets a partial state.
+    """
+    data = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    tmp = path + ".tmp"
+    if os.geteuid() == 0:
+        os.makedirs(RUNDIR, exist_ok=True)
+        with open(tmp, "w") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        return
+    subprocess.run([SUDO, "/bin/mkdir", "-p", RUNDIR], check=True)
+    subprocess.run(
+        [SUDO, "/usr/bin/tee", tmp],
+        input=data,
+        text=True,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+    subprocess.run([SUDO, "/bin/chmod", "644", tmp], check=True)
+    subprocess.run([SUDO, "/bin/mv", "-f", tmp, path], check=True)
+
+
+def names_load():
+    """{name: {"ifname": macOS name, "kind": ...}} of the existing links that
+    "ip link add" created."""
+    names = load_state(NAMES_FILE)
+    if not names:
+        return {}
+    res = subprocess.run([IFCONFIG, "-l"], capture_output=True, text=True)
+    existing = set(res.stdout.split())
+    return {k: v for k, v in names.items() if v.get("ifname") in existing}
+
+
+def names_save(names):
+    save_state(NAMES_FILE, names)
+
+
+def kernel_ifname(name, names=None):
+    """macOS name of an interface given by its name or its macOS name."""
+    if names is None:
+        names = names_load()
+    entry = names.get(name)
+    return entry["ifname"] if entry else name
+
+
+def ifname_aliases(names=None):
+    """{macOS name: name} of the interfaces that "ip link add" created."""
+    if names is None:
+        names = names_load()
+    return {v["ifname"]: k for k, v in names.items()}
+
+
+def hidden_ifnames(names=None):
+    """macOS names of the interfaces that "ip link add" uses internally."""
+    if names is None:
+        names = names_load()
+    return {v["hidden"] for v in names.values() if v.get("hidden")}
 
 
 def json_dump(data, pretty):
@@ -357,12 +461,37 @@ def colorize_op_state(scheme, state, ljust=0):
         return str(state).ljust(ljust)
 
 
+def addr_scope(local):
+    """Scope of an address, as iproute2 names it."""
+    ip = ipaddress.ip_address(local)
+    if ip.is_loopback:
+        return "host"
+    if ip.is_link_local:
+        return "link"
+    return "global"
+
+
+def set_operstate(link, status):
+    """Set the operational state and the carrier flag like iproute2."""
+    up = "UP" in link["flags"]
+    if status is None:
+        # no media status (lo0, gif, stf, utun, ...)
+        carrier = "RUNNING" in link["flags"]
+        link["operstate"] = "UNKNOWN" if up else "DOWN"
+    else:
+        carrier = status == "active"
+        link["operstate"] = "UP" if up and carrier else "DOWN"
+    if up:
+        link["flags"].append("LOWER_UP" if carrier else "NO-CARRIER")
+
+
 def parse_ifconfig_links(
     res, af=-1, address=False, parse_bridge=False, sort_by_ifindex=False
 ):
     """Parse `ifconfig -v -a` output into a list of link dictionaries."""
     links = []
     link = None
+    status = None
 
     for line in res.split("\n"):
         if re.match(r"^[\w.-]+:", line):
@@ -374,7 +503,9 @@ def parse_ifconfig_links(
                 link = None
                 continue
             if link is not None:
+                set_operstate(link, status)
                 links.append(link)
+            status = None
             ifname, flags_raw, mtu, ifindex = match.groups()
             flags = flags_raw.split(",")
             link = {
@@ -419,6 +550,7 @@ def parse_ifconfig_links(
                 brd_match = re.search(r"broadcast (\d+\.\d+\.\d+\.\d+)", line)
                 if brd_match:
                     addr["broadcast"] = brd_match.group(1)
+                addr["scope"] = addr_scope(local)
                 link["addr_info"] = link.get("addr_info", []) + [addr]
         elif address and re.match(r"^\s+inet6 ", line) and af != 4:
             match = re.search(
@@ -434,10 +566,10 @@ def parse_ifconfig_links(
                 }
                 if peer:
                     addr["address"] = peer
+                addr["scope"] = addr_scope(local)
                 link["addr_info"] = link.get("addr_info", []) + [addr]
         elif match := re.search(r"^\s+status: (\w+)", line):
             status = match.group(1)
-            link["operstate"] = "UP" if status == "active" else "DOWN"
         elif parse_bridge and re.match(r"^\s+maxage ", line):
             match = re.search(
                 r"maxage (\d+) holdcnt (\d+) proto (\w+) maxaddr (\d+) timeout (\d+)",
@@ -480,6 +612,7 @@ def parse_ifconfig_links(
                 )
 
     if link is not None:
+        set_operstate(link, status)
         links.append(link)
 
     if sort_by_ifindex:
@@ -494,6 +627,7 @@ def parse_cli_options(
     allow_af=False,
     allow_brief=False,
     allow_batch=False,
+    allow_stats=False,
 ):
     """Parse common iproute2mac CLI flags for `ip` and `bridge`."""
     opts = {
@@ -503,6 +637,7 @@ def parse_cli_options(
         "brief": False,
         "color_mode": "never",
         "oneline": False,
+        "stats": 0,
     }
 
     while argv and argv[0].startswith("-"):
@@ -525,6 +660,11 @@ def parse_cli_options(
             exit(255)
         elif allow_brief and strict_startswith("-brief", argv[0]):
             opts["brief"] = True
+            argv.pop(0)
+        elif allow_stats and (
+            strict_startswith("-statistics", argv[0]) or argv[0] == "-stats"
+        ):
+            opts["stats"] += 1
             argv.pop(0)
         elif strict_startswith("-oneline", argv[0]):
             opts["oneline"] = True
