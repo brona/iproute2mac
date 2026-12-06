@@ -28,6 +28,63 @@ def parse_ifconfig(res, af, address):
     )
 
 
+# "ip -s": show the statistics of the links
+SHOW_STATS = 0
+
+
+def link_stats():
+    """{macOS name: stats64} of the links, with the counters macOS has."""
+    res = subprocess.run([NETSTAT, "-ibdn"], capture_output=True, text=True)
+    stats = {}
+    # Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll Drop
+    for row in res.stdout.splitlines()[1:]:
+        cols = row.split()
+        if len(cols) < 11 or not cols[2].startswith("<Link#"):
+            continue
+        try:
+            ipkts, ierrs, ibytes, opkts, oerrs, obytes, coll, drop = [
+                int(c) for c in cols[-8:]
+            ]
+        except ValueError:
+            continue
+        # a link that is down has a "*" after its name
+        stats[cols[0].rstrip("*")] = {
+            "rx": {"bytes": ibytes, "packets": ipkts, "errors": ierrs},
+            "tx": {
+                "bytes": obytes,
+                "packets": opkts,
+                "errors": oerrs,
+                "dropped": drop,
+                "collisions": coll,
+            },
+        }
+    return stats
+
+
+def link_stats_lines(stats):
+    """The statistics of a link as iproute2 prints them."""
+    rx = ["bytes", "packets", "errors"]
+    tx = ["bytes", "packets", "errors", "dropped", "collisions"]
+    rows = [("RX", rx, stats["rx"]), ("TX", tx, stats["tx"])]
+    # the minimal widths of the columns of iproute2
+    widths = [10, 7, 6, 7, 7]
+    for _, keys, counters in rows:
+        for i, key in enumerate(keys):
+            widths[i] = max(widths[i], len(str(counters[key])))
+    lines = []
+    for tag, keys, counters in rows:
+        headers = ["collsns" if k == "collisions" else k for k in keys]
+        # "RX: " uses 4 columns of the first counter
+        cols = [widths[0] - 4] + widths[1:]
+        lines.append(
+            "    %s: " % tag
+            + " ".join(h.rjust(w) for h, w in zip(headers, cols))
+        )
+        values = ["%*d " % (w, counters[k]) for k, w in zip(keys, widths)]
+        lines.append("    " + "".join(values))
+    return lines
+
+
 def link_addr_show(
     argv, af, json_print, pretty_json, color, address, brief, oneline
 ):
@@ -35,6 +92,22 @@ def link_addr_show(
     if "up" in argv:
         argv.remove("up")
         cmd.append("-u")
+
+    # ip addr show [ dev STRING ] [ to PREFIX ]
+    prefix = None
+    if address and "to" in argv:
+        at = argv.index("to")
+        if at + 1 >= len(argv):
+            return False
+        try:
+            prefix = ipaddress.ip_network(argv[at + 1], strict=False)
+        except ValueError:
+            perror(
+                'Error: any valid prefix is expected rather than "%s".'
+                % argv[at + 1]
+            )
+            exit(1)
+        del argv[at : at + 2]
 
     if len(argv) > 0 and argv[0] == "dev":
         argv.pop(0)
@@ -47,18 +120,33 @@ def link_addr_show(
 
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
-        out = (res.stderr + res.stdout).strip()
-        if out == "":
-            perror(" ".join(cmd[2:]) + " not found")
-        else:
-            perror(out)
+        if cmd[-1] != "-a":
+            perror('Device "%s" does not exist.' % cmd[-1])
+            exit(1)
+        perror((res.stderr + res.stdout).strip())
         return False
 
     links = parse_ifconfig(res.stdout, af, address)
 
-    # Filter out interfaces with no addresses of the requested family
-    if address and af in (4, 6):
+    # Keep the addresses that are in the requested prefix
+    if prefix is not None:
+        for l in links:
+            l["addr_info"] = [
+                a
+                for a in l.get("addr_info", [])
+                if ipaddress.ip_address(a["local"]).version == prefix.version
+                and ipaddress.ip_address(a["local"]) in prefix
+            ]
+
+    # Drop the interfaces without addresses of the family or the prefix
+    if address and (af in (4, 6) or prefix is not None):
         links = [l for l in links if l.get("addr_info")]
+
+    if SHOW_STATS:
+        stats = link_stats()
+        for l in links:
+            if l["ifname"] in stats:
+                l["stats64"] = stats[l["ifname"]]
 
     if json_print:
         return json_dump(links, pretty_json)
@@ -102,7 +190,7 @@ def link_addr_show(
             # Interface header printed only for `ip link` or `ip address` without -oneline
             if not address or (address and not oneline):
                 lines.append(
-                    "%d: %s: %smtu %d status %s"
+                    "%d: %s: %smtu %d state %s"
                     % (
                         l["ifindex"],
                         colorize_ifname(color, l["ifname"]),
@@ -129,6 +217,8 @@ def link_addr_show(
                         else ""
                     )
                 )
+                if "stats64" in l:
+                    lines += link_stats_lines(l["stats64"])
                 print(output_separator.join(lines))
 
             for a in l.get("addr_info", []):
@@ -161,6 +251,7 @@ def link_addr_show(
                         if "broadcast" in a
                         else ""
                     )
+                    + " scope %s" % a["scope"]
                 )
 
     return True
@@ -187,20 +278,25 @@ def do_help(
 def do_help_route():
     perror("Usage: ip route list [[exact] PREFIX]")
     perror("       ip route get ADDRESS")
-    perror("       ip route { add | del | replace } ROUTE")
+    perror("       ip route { add | del | replace | change } ROUTE")
     perror("       ip route flush cache")
     perror("       ip route flush table main")
     perror("ROUTE := NODE_SPEC [ INFO_SPEC ]")
-    perror("NODE_SPEC := [ TYPE ] PREFIX")
-    perror("INFO_SPEC := NH")
-    perror("TYPE := { blackhole }")
-    perror("NH := { via ADDRESS | gw ADDRESS | nexthop ADDRESS | dev STRING }")
+    perror("NODE_SPEC := [ TYPE ] PREFIX [ table main ] [ proto static ]")
+    perror("INFO_SPEC := NH [ src ADDRESS ] [ mtu [ lock ] NUMBER ]")
+    perror("TYPE := { unicast | blackhole | unreachable | prohibit }")
+    perror("NH := { via ADDRESS | gw ADDRESS | nexthop ADDRESS }")
+    perror("      [ dev STRING ] | dev STRING")
     exit(255)
 
 
 def do_help_addr():
-    perror("Usage: ip addr show [ dev STRING ] [up]")
-    perror("       ip addr { add | del } PREFIX dev STRING")
+    perror("Usage: ip addr show [ dev STRING ] [ to PREFIX ] [up]")
+    perror("       ip addr { add | change | replace } PREFIX dev STRING")
+    perror("               [ peer PREFIX ] [ broadcast ADDR ] [ scope SCOPE ]")
+    perror("               [ valid_lft LFT ] [ preferred_lft LFT ] [ nodad ]")
+    perror("       ip addr del PREFIX dev STRING")
+    perror("       ip addr flush [ dev ] STRING [ scope SCOPE ] [ to PREFIX ]")
     exit(255)
 
 
@@ -240,6 +336,9 @@ def do_route(argv, af, json_print, pretty_json, color, brief, oneline):
     elif strict_startswith("replace", argv[0]) and len(argv) >= 3:
         argv.pop(0)
         return do_route_replace(argv, af)
+    elif strict_startswith("change", argv[0]) and len(argv) >= 3:
+        argv.pop(0)
+        return do_route_change(argv, af)
     elif strict_startswith("flush", argv[0]) and len(argv) >= 1:
         argv.pop(0)
         return do_route_flush(argv, af)
@@ -293,6 +392,9 @@ def do_route_list(argv, af, json_print, pretty_json, color):
         if flags.find("B") != -1:
             routes.append({"type": "blackhole", "dst": target, "flags": []})
             continue
+        if flags.find("R") != -1:
+            routes.append({"type": "unreachable", "dst": target, "flags": []})
+            continue
         if re.match(r"link.+", gw):
             routes.append(
                 {"dst": target, "dev": dev, "scope": "link", "flags": []}
@@ -336,85 +438,141 @@ def do_route_list(argv, af, json_print, pretty_json, color):
     return True
 
 
-def do_route_add(argv, af):
-    is_blackhole = False
-    if argv[0] == "blackhole":
-        argv.pop(0)
-        if len(argv) != 1:
-            return False
-        argv.append("via")
-        argv.append("::1" if ":" in argv[0] or af == 6 else "127.0.0.1")
-        is_blackhole = True
+ROUTE_TYPES = {"unicast": None, "blackhole": "-blackhole"}
+ROUTE_TYPES.update({"unreachable": "-reject", "prohibit": "-reject"})
 
-    if len(argv) not in (3, 5):
-        return False
 
-    if len(argv) == 5:
-        perror(
-            "iproute2mac: Ignoring last 2 arguments, not implemented: {} {}".format(
-                argv[3], argv[4]
-            )
-        )
+def parse_route(argv, af):
+    """
+    Parse ROUTE := [ TYPE ] PREFIX [ INFO_SPEC ] of "ip route add | del |
+    replace | change", return the route as a dict, or None.
+    """
+    argv = list(argv)
+    route = {"type": "unicast"}
+    if argv and argv[0] in ("throw", "local", "broadcast", "anycast", "nat"):
+        not_implemented(argv[0], "macOS has no such route type")
+    if argv and argv[0] in ROUTE_TYPES:
+        route["type"] = argv.pop(0)
+    if not argv:
+        return None
+    route["prefix"] = argv.pop(0)
+    while argv:
+        arg = argv.pop(0)
+        if arg in ["via", "nexthop", "gw"] and argv:
+            gateway = argv.pop(0)
+            if arg == "nexthop" and gateway == "via":
+                if not argv:
+                    return None
+                gateway = argv.pop(0)
+            route["via"] = gateway
+        elif arg in ["dev", "oif"] and argv:
+            route["dev"] = argv.pop(0)
+        elif arg == "src" and argv:
+            route["src"] = argv.pop(0)
+        elif arg == "mtu" and argv:
+            if argv[0] == "lock":
+                argv.pop(0)
+                route["mtu_lock"] = True
+            if not argv or not argv[0].isdigit():
+                return None
+            route["mtu"] = argv.pop(0)
+        elif arg == "scope" and argv:
+            # a route via a device only is scope link already
+            argv.pop(0)
+        elif arg in ["table", "proto", "protocol"] and argv:
+            value = argv.pop(0)
+            if arg == "table" and value not in ["main", "254"]:
+                not_implemented("table", "macOS has one routing table")
+            if arg != "table" and value not in ["static", "boot"]:
+                not_implemented(arg, "macOS routes have no protocol")
+        elif arg in ["metric", "preference", "priority"] and argv:
+            not_implemented(arg, "macOS routes have no metric")
+        elif arg == "onlink":
+            not_implemented(arg, "macOS checks the gateway")
+        else:
+            return None
+    route["inet6"] = (
+        af == 6 or ":" in route["prefix"] or ":" in route.get("via", "")
+    )
+    return route
 
-    prefix = argv[0]
-    cmd = [SUDO, ROUTE, "add"]
-    if ":" in prefix or af == 6:
+
+def route_gateway(route):
+    """Gateway of a route for route(8), a link-local one scoped to dev."""
+    gateway = route["via"]
+    if route.get("dev") and gateway.lower().startswith("fe80:"):
+        gateway += "%" + route["dev"]
+    return gateway
+
+
+def route_add_cmd(route, verb="add"):
+    cmd = [SUDO, ROUTE, "-n", verb]
+    if route["inet6"]:
         cmd.append("-inet6")
-
-    cmd.append(prefix)
-
-    if argv[1] in ["via", "nexthop", "gw"]:
-        cmd.append(argv[2])
-    elif argv[1] in ["dev"]:
-        cmd.extend(["-interface", argv[2]])
+    cmd.append(route["prefix"])
+    flag = ROUTE_TYPES[route["type"]]
+    if flag:
+        # macOS discard and reject routes go to the loopback
+        cmd += ["::1" if route["inet6"] else "127.0.0.1", flag]
+    elif "via" in route:
+        cmd.append(route_gateway(route))
+        if route.get("dev"):
+            cmd += ["-ifp", route["dev"]]
+    elif route.get("dev"):
+        cmd += ["-interface", route["dev"]]
     else:
+        perror("Error: either via or dev is expected.")
+        exit(255)
+    if route.get("src"):
+        cmd += ["-ifa", route["src"]]
+    if route.get("mtu"):
+        if route.get("mtu_lock"):
+            cmd.append("-lock")
+        cmd += ["-mtu", route["mtu"]]
+    return cmd
+
+
+def route_del_cmd(route):
+    cmd = [SUDO, ROUTE, "-n", "delete"]
+    if route["inet6"]:
+        cmd.append("-inet6")
+    cmd.append(route["prefix"])
+    if route["type"] == "unicast" and "via" in route:
+        cmd.append(route_gateway(route))
+    return cmd
+
+
+def do_route_add(argv, af):
+    route = parse_route(argv, af)
+    if route is None:
         return False
-
-    if is_blackhole:
-        cmd.append("-blackhole")
-
-    return execute_cmd(cmd)
-
-
-def do_route_replace(argv, af):
-    # Validate arguments before deleting any existing route.
-    check = list(argv)
-    if check[0] == "blackhole":
-        if len(check) != 2:
-            return False
-    elif len(check) not in (3, 5) or check[1] not in [
-        "via",
-        "nexthop",
-        "gw",
-        "dev",
-    ]:
-        return False
-
-    # Delete existing route if present (ignore failure when route is new),
-    # passing a copy so blackhole argument parsing does not mutate argv.
-    do_route_del(list(argv), af)
-    return do_route_add(argv, af)
+    return execute_cmd(route_add_cmd(route))
 
 
 def do_route_del(argv, af):
-    blackhole_args = []
-    if argv[0] == "blackhole":
-        argv.pop(0)
-        if len(argv) != 1:
-            return False
-        if ":" in argv[0] or af == 6:
-            blackhole_args = ["::1", "-blackhole"]
-        else:
-            blackhole_args = ["127.0.0.1", "-blackhole"]
+    route = parse_route(argv, af)
+    if route is None:
+        return False
+    return execute_cmd(route_del_cmd(route))
 
-    prefix = argv[0]
-    cmd = [SUDO, ROUTE, "delete"]
-    if ":" in prefix or af == 6:
-        cmd.append("-inet6")
 
-    cmd.append(prefix)
-    cmd.extend(blackhole_args)
-    return execute_cmd(cmd)
+def do_route_replace(argv, af):
+    # create the route if it does not exist, like iproute2
+    route = parse_route(argv, af)
+    if route is None:
+        return False
+    execute_cmd(route_del_cmd(route), check=False)
+    return execute_cmd(route_add_cmd(route))
+
+
+def do_route_change(argv, af):
+    route = parse_route(argv, af)
+    if route is None:
+        return False
+    if route["type"] != "unicast":
+        execute_cmd(route_del_cmd(route))
+        return execute_cmd(route_add_cmd(route))
+    return execute_cmd(route_add_cmd(route, "change"))
 
 
 def do_route_flush(argv, af):
@@ -530,11 +688,81 @@ def do_addr(argv, af, json_print, pretty_json, color, brief, oneline):
     elif strict_startswith("add", argv[0]) and len(argv) >= 3:
         argv.pop(0)
         return do_addr_add(argv, af)
+    elif strict_startswith("change", argv[0]) and len(argv) >= 3:
+        argv.pop(0)
+        return do_addr_add(argv, af, "change")
+    elif strict_startswith("replace", argv[0]) and len(argv) >= 3:
+        argv.pop(0)
+        return do_addr_add(argv, af, "replace")
     elif strict_startswith("delete", argv[0]) and len(argv) >= 3:
         argv.pop(0)
         return do_addr_del(argv, af)
+    elif strict_startswith("flush", argv[0]):
+        argv.pop(0)
+        return do_addr_flush(argv, af)
     else:
         return False
+    return True
+
+
+# Scopes of "ip addr flush ... scope SCOPE", numeric values of iproute2
+ADDR_SCOPES = {
+    "global": 0,
+    "site": 200,
+    "link": 253,
+    "host": 254,
+    "nowhere": 255,
+}
+
+
+def do_addr_flush(argv, af):
+    # ip addr flush [ dev ] IFNAME [ scope SCOPE ] [ to PREFIX ]
+    dev = None
+    scope = None
+    prefix = None
+    try:
+        while argv:
+            arg = argv.pop(0)
+            if arg == "dev":
+                dev = argv.pop(0)
+            elif arg == "scope":
+                scope = argv.pop(0)
+                if scope.isdigit():
+                    names = {v: k for k, v in ADDR_SCOPES.items()}
+                    scope = names[int(scope)]
+                elif scope not in ADDR_SCOPES:
+                    return False
+            elif arg == "to":
+                prefix = ipaddress.ip_network(argv.pop(0), strict=False)
+            elif dev is None:
+                dev = arg
+            else:
+                return False
+    except (IndexError, KeyError, ValueError):
+        return False
+    if dev is None and scope is None and prefix is None:
+        perror("Flush requires arguments.")
+        exit(1)
+
+    cmd = [IFCONFIG, "-v", dev if dev else "-a"]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        perror('Device "%s" does not exist.' % dev)
+        exit(1)
+
+    for link in parse_ifconfig(res.stdout, af, True):
+        for a in link.get("addr_info", []):
+            if scope is not None and a["scope"] != scope:
+                continue
+            local = ipaddress.ip_address(a["local"])
+            if prefix is not None and (
+                local.version != prefix.version or local not in prefix
+            ):
+                continue
+            inet = "inet6" if local.version == 6 else "inet"
+            execute_cmd(
+                [SUDO, IFCONFIG, link["ifname"], inet, a["local"], "delete"]
+            )
     return True
 
 
@@ -544,37 +772,118 @@ def do_addr_show(argv, af, json_print, pretty_json, color, brief, oneline):
     )
 
 
-def do_addr_add(argv, af):
-    if len(argv) < 2:
-        return False
+# Flags of "ip addr add" that macOS addresses do not have
+ADDR_FLAGS = ["noprefixroute", "home", "mngtmpaddr", "optimistic", "autojoin"]
 
-    dst = ""
-    if argv[1] == "peer":
-        if len(argv) < 3:
-            return False
-        argv.pop(1)
-        dst = argv.pop(1)
 
-    if len(argv) < 2 or argv[1] != "dev":
-        return False
-    argv.pop(1)
-
-    try:
-        addr = argv[0]
-        dev = argv[1]
-    except IndexError:
-        perror("dev not found")
+def addr_exists(dev, ip):
+    """Whether dev has the address ip, dev must exist."""
+    res = subprocess.run([IFCONFIG, "-v", dev], capture_output=True, text=True)
+    if res.returncode != 0:
+        perror('Cannot find device "%s"' % dev)
         exit(1)
-    if len(argv) > 2:
+    for link in parse_ifconfig(res.stdout, -1, True):
+        for a in link.get("addr_info", []):
+            if ipaddress.ip_address(a["local"].split("%")[0]) == ip:
+                return True
+    return False
+
+
+def execute_cmd_nodad(cmd):
+    """Run cmd adding an IPv6 address without duplicate address detection:
+    macOS has no such flag, but a global count of DAD probes."""
+    res = subprocess.run(
+        [SYSCTL, "-n", "net.inet6.ip6.dad_count"],
+        capture_output=True,
+        text=True,
+    )
+    count = res.stdout.strip()
+    if res.returncode != 0 or count == "0":
+        return execute_cmd(cmd)
+    execute_cmd([SUDO, SYSCTL, "-w", "net.inet6.ip6.dad_count=0"])
+    try:
+        return execute_cmd(cmd)
+    finally:
+        execute_cmd([SUDO, SYSCTL, "-w", "net.inet6.ip6.dad_count=" + count])
+
+
+def do_addr_add(argv, af, verb="add"):
+    # ip addr { add | change | replace } IFADDR dev IFNAME [ LIFETIME ]
+    #         [ CONFFLAG-LIST ]
+    local = peer = dev = brd = scope = None
+    nodad = False
+    lifetimes = {}
+    while argv:
+        arg = argv.pop(0)
+        if arg == "dev" and argv:
+            dev = argv.pop(0)
+        elif arg in ["peer", "remote"] and argv:
+            peer = argv.pop(0)
+        elif arg in ["broadcast", "brd"] and argv:
+            brd = argv.pop(0)
+        elif arg == "scope" and argv:
+            scope = argv.pop(0)
+        elif arg in ["valid_lft", "preferred_lft"] and argv:
+            lifetimes[arg] = argv.pop(0)
+        elif arg == "nodad":
+            nodad = True
+        elif arg in ADDR_FLAGS:
+            not_implemented(arg, "macOS addresses have no such flag")
+        elif arg in ["label", "metric", "proto", "protocol", "anycast"]:
+            not_implemented(arg, "macOS addresses have no " + arg)
+        elif local is None:
+            if arg == "local" and argv:
+                arg = argv.pop(0)
+            local = arg
+        else:
+            return False
+    if local is None:
         return False
+    if dev is None:
+        perror('Not enough information: "dev" argument is required.')
+        exit(1)
+    try:
+        # like iproute2, an address without a prefix length is a host
+        ifaddr = ipaddress.ip_interface(local)
+    except ValueError:
+        perror('Error: inet prefix is expected rather than "%s".' % local)
+        exit(1)
+    if af in (4, 6) and af != ifaddr.version:
+        return False
+    if scope is not None:
+        expected = addr_scope(str(ifaddr.ip))
+        if scope not in [expected, str(ADDR_SCOPES[expected])]:
+            not_implemented(
+                "scope " + scope, "macOS sets the scope from the address"
+            )
+
+    exists = addr_exists(dev, ifaddr.ip)
+    # like Linux, "change" adds a missing address, as "replace" does
+    if verb == "add" and exists:
+        perror("RTNETLINK answers: File exists")
+        exit(2)
 
     cmd = [SUDO, IFCONFIG, dev]
-    if ":" in addr or af == 6:
-        af = 6
+    if ifaddr.version == 6:
         cmd.append("inet6")
-    cmd.extend(["add", addr])
-    if dst:
-        cmd.append(dst)
+    cmd.extend(["add", str(ifaddr)])
+    if peer:
+        cmd.append(peer)
+    if brd not in [None, "+"]:
+        if ifaddr.version == 6:
+            return False
+        cmd.extend(["broadcast", brd])
+    for name, value in lifetimes.items():
+        if value == "forever":
+            continue
+        if ifaddr.version == 4:
+            not_implemented(name, "macOS IPv4 addresses do not expire")
+        if not value.isdigit():
+            return False
+        cmd.extend(["vltime" if name == "valid_lft" else "pltime", value])
+    if ifaddr.version == 6 and (nodad or exists):
+        # macOS checks again an address that it adds a second time
+        return execute_cmd_nodad(cmd)
     return execute_cmd(cmd)
 
 
@@ -860,11 +1169,19 @@ cmds = [
 
 @help_msg(do_help)
 def main(argv):
+    global SHOW_STATS
     opts = parse_cli_options(
-        argv, "ip", do_help, allow_af=True, allow_brief=True, allow_batch=True
+        argv,
+        "ip",
+        do_help,
+        allow_af=True,
+        allow_brief=True,
+        allow_batch=True,
+        allow_stats=True,
     )
     if opts is None or not argv:
         return False
+    SHOW_STATS = opts["stats"]
 
     color_scheme = get_color_scheme(opts["color_mode"], opts["json_print"])
 
