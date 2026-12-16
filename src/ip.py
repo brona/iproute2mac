@@ -410,6 +410,7 @@ def do_route_list(argv, af, json_print, pretty_json, color):
             continue
         if af == 6:
             target = re.sub(r"%[^ /]+", "", target)
+            gw = re.sub(r"%[^ /]+", "", gw)
         else:
             target = cidr_from_netstat_dst(target)
         if flags.find("B") != -1:
