@@ -11,7 +11,10 @@
 """
 
 import argparse
+import ctypes
+import ipaddress
 import signal
+import struct
 import subprocess
 import sys
 
@@ -176,6 +179,178 @@ def parse_netstat(
     return sockets
 
 
+# libproc, see <sys/proc_info.h>
+PROC_PIDLISTFDS = 1
+PROC_PIDFDSOCKETINFO = 3
+PROX_FDTYPE_SOCKET = 2
+SOCKET_FDINFO_SIZE = 792
+PSI = 24  # struct socket_info in struct socket_fdinfo
+SOI_SO, SOI_PROTOCOL, SOI_FAMILY, SOI_PROTO = 136, 156, 160, 240
+INSI_FPORT, INSI_LPORT, INSI_VFLAG, INSI_FADDR, INSI_LADDR = 0, 4, 24, 32, 48
+INI_IPV4 = 1
+
+
+def socket_address(raw, ipv4):
+    """Address of an in_sockinfo as ss prints it, * when unspecified."""
+    if ipv4:
+        addr = ipaddress.IPv4Address(raw[12:16])
+    else:
+        if raw[0] == 0xFE and raw[1] & 0xC0 == 0x80:
+            # IPv6 KAME stack embeds the scope of a link-local address in it
+            raw = raw[:2] + b"\0\0" + raw[4:]
+        addr = ipaddress.IPv6Address(raw)
+    return "*" if addr.is_unspecified else str(addr)
+
+
+def socket_users():
+    """Owners of the TCP and UDP sockets, by address: (netid family, local
+    address, local port, peer address, peer port) -> one list of (name, pid,
+    fd) per socket. The sockets of other users need root, as on Linux."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        listpids = libc.proc_listallpids
+        pidinfo = libc.proc_pidinfo
+        pidfdinfo = libc.proc_pidfdinfo
+        procname = libc.proc_name
+    except (OSError, AttributeError):
+        return {}
+    pidinfo.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint64,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    ]
+    pidfdinfo.argtypes = [
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    ]
+
+    count = 1024
+    while True:
+        pids = (ctypes.c_int * count)()
+        n = listpids(pids, ctypes.sizeof(pids))
+        if n < count:
+            break
+        count *= 2
+    sockets = {}
+    info = ctypes.create_string_buffer(SOCKET_FDINFO_SIZE)
+    for pid in pids[: max(n, 0)]:
+        size = pidinfo(pid, PROC_PIDLISTFDS, 0, None, 0)
+        if size <= 0:
+            continue
+        fds = ctypes.create_string_buffer(size)
+        size = pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size)
+        name = None
+        for off in range(0, max(size, 0) - 7, 8):
+            fd, fdtype = struct.unpack_from("iI", fds, off)
+            if fdtype != PROX_FDTYPE_SOCKET:
+                continue
+            if (
+                pidfdinfo(
+                    pid, fd, PROC_PIDFDSOCKETINFO, info, SOCKET_FDINFO_SIZE
+                )
+                < SOCKET_FDINFO_SIZE
+            ):
+                continue
+            raw = info.raw
+            (so,) = struct.unpack_from("Q", raw, PSI + SOI_SO)
+            proto, family = struct.unpack_from("ii", raw, PSI + SOI_PROTOCOL)
+            if family not in (2, 30) or proto not in (6, 17):
+                continue
+            base = PSI + SOI_PROTO
+            fport, lport = struct.unpack_from("ii", raw, base + INSI_FPORT)
+            ipv4 = family == 2 or raw[base + INSI_VFLAG] == INI_IPV4
+            key = (
+                ("tcp" if proto == 6 else "udp") + ("4" if ipv4 else "6"),
+                socket_address(
+                    raw[base + INSI_LADDR : base + INSI_LADDR + 16], ipv4
+                ),
+                str(socket_port(lport)),
+                socket_address(
+                    raw[base + INSI_FADDR : base + INSI_FADDR + 16], ipv4
+                ),
+                str(socket_port(fport)),
+            )
+            if name is None:
+                buf = ctypes.create_string_buffer(256)
+                procname(pid, buf, ctypes.sizeof(buf))
+                name = buf.value.decode(errors="replace")
+            sockets.setdefault(key, {}).setdefault(so, []).append(
+                (name, pid, fd)
+            )
+    return {key: list(owners.values()) for key, owners in sockets.items()}
+
+
+def socket_port(port):
+    """A port of an in_sockinfo, stored in network order, * for none."""
+    port = int.from_bytes(struct.pack("<H", port & 0xFFFF), "big")
+    return port if port else "*"
+
+
+def socket_key(socket):
+    """The key of socket_users() for a socket of parse_netstat()."""
+
+    def norm(addr):
+        addr = addr.split("%")[0]
+        try:
+            addr = ipaddress.ip_address(addr)
+        except ValueError:
+            return addr
+        return "*" if addr.is_unspecified else str(addr)
+
+    netid = socket["netid"]
+    netid = netid[:3] + ("6" if "6" in netid else "4")
+    return (
+        netid,
+        norm(socket["local_addr"]),
+        socket["local_port"],
+        norm(socket["peer_addr"]),
+        socket["peer_port"],
+    )
+
+
+def add_users(sockets):
+    """Add the owners of each socket, as "ss -p" prints them."""
+    users = socket_users()
+    for socket in sockets:
+        owners = users.get(socket_key(socket))
+        if owners:
+            socket["users"] = [
+                {"name": name, "pid": pid, "fd": fd}
+                for name, pid, fd in owners.pop(0)
+            ]
+
+
+def parse_filter(argv):
+    """A predicate for the FILTER of ss: sport and dport compared with =, ==,
+    eq, != or ne to [ADDR]:PORT, joined by and. None if not supported."""
+    tests = []
+    argv = [a for a in argv if a not in ("and", "&&")]
+    if len(argv) % 3:
+        return None
+    for i in range(0, len(argv), 3):
+        what, op, value = argv[i : i + 3]
+        if what not in ("sport", "dport") or op not in (
+            "=",
+            "==",
+            "eq",
+            "!=",
+            "ne",
+        ):
+            return None
+        port = value.rsplit(":", 1)[-1]
+        if not port.isdigit():
+            return None
+        field = "local_port" if what == "sport" else "peer_port"
+        equal = op in ("=", "==", "eq")
+        tests.append(lambda s, f=field, p=port, e=equal: (s[f] == p) == e)
+    return lambda socket: all(test(socket) for test in tests)
+
+
 def format_socket_line(socket, color, numeric=False):
     """
     Format a socket for display
@@ -209,14 +384,21 @@ def format_socket_line(socket, color, numeric=False):
     local_colored = colorize_ifname(color, local)
     peer_colored = colorize_inet(color, "inet", peer)
 
-    # Format for display, adjust field spacing
-    return f"{netid}\t{state_colored}\t{recv_q}\t{send_q}\t{local_colored}\t{peer_colored}"
+    line = f"{netid}\t{state_colored}\t{recv_q}\t{send_q}\t{local_colored}\t{peer_colored}"
+    if "users" in socket:
+        users = ",".join(
+            f'("{u["name"]}",pid={u["pid"]},fd={u["fd"]})'
+            for u in socket["users"]
+        )
+        line += f"\tusers:({users})"
+    return line
 
 
-def print_header():
+def print_header(processes=False):
     """Print the table header"""
     print(
         f"Netid\tState\tRecv-Q\tSend-Q\tLocal Address:Port\tPeer Address:Port"
+        + ("\tProcess" if processes else "")
     )
 
 
@@ -366,11 +548,14 @@ def main(argv):
 
     args = parser.parse_args(argv)
 
+    keep = None
     if args.filter:
-        perror(
-            "iproute2mac: FILTER for ss command is not yet implemented. Use available flags or netstat directly."
-        )
-        exit(1)
+        keep = parse_filter(args.filter)
+        if keep is None:
+            perror(
+                "iproute2mac: this FILTER for ss command is not yet implemented. Use available flags or netstat directly."
+            )
+            exit(1)
 
     if args.resolve:
         perror("iproute2mac: 'ss -r/--resolve' is not implemented")
@@ -415,13 +600,18 @@ def main(argv):
         ipv6_only=args.ipv6,
     )
 
+    if keep is not None:
+        sockets = [s for s in sockets if keep(s)]
+    if args.processes:
+        add_users(sockets)
+
     # JSON output
     if args.json:
         return json_dump(sockets, args.pretty_json)
 
     # Display results as table
     if not args.no_header:
-        print_header()
+        print_header(args.processes)
 
     for socket in sockets:
         print(format_socket_line(socket, color_scheme, numeric=args.numeric))
