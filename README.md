@@ -76,6 +76,7 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   * Set **random MAC** address `ip link set en0 address random`
   * Set **factory default MAC** address `ip link set en0 address factory`
   * Set MTU `ip link set dev en0 mtu 9000`
+  * Show the statistics of the links `ip -s link`: the packets, bytes and errors received, and the packets, bytes, errors, drops and collisions sent, the counters that macOS has
 * Neighbour module (ARP/NDP)
   * Show all neighbours `ip neigh`
   * Show all IPv4 (ARP) neighbours `ip -4 neigh`

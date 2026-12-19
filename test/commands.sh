@@ -253,6 +253,16 @@ test $rc -eq 1
 grep -x 'Device "iproute2mac0" does not exist.' /tmp/iproute2mac-test.err
 rm -f /tmp/iproute2mac-test.err
 
+## statistics
+
+$ip_cmd -s link show dev lo0 | grep -E '^    RX:  +bytes +packets +errors$'
+$ip_cmd -s link show dev lo0 | grep -E '^    TX:  +bytes +packets +errors +dropped +collsns$'
+$ip_cmd -s link show dev lo0 | grep -A1 'RX:' | tail -1 | grep -E '^ +[0-9]+ +[0-9]+ +[0-9]+ $'
+$ip_cmd -stats link show dev lo0 | grep 'RX:'
+$ip_cmd -s addr show dev lo0 | grep 'TX:'
+$ip_cmd -j -s link show dev lo0 | grep -E '"stats64":\{"rx":\{"bytes":[0-9]+,"packets":[0-9]+,"errors":[0-9]+\},"tx":\{"bytes":[0-9]+,'
+! $ip_cmd link show dev lo0 | grep 'RX:'
+
 ## link brief format tests
 
 # Test basic -br link show

@@ -529,6 +529,7 @@ def parse_cli_options(
     allow_af=False,
     allow_brief=False,
     allow_batch=False,
+    allow_stats=False,
 ):
     """Parse common iproute2mac CLI flags for `ip` and `bridge`."""
     opts = {
@@ -538,6 +539,7 @@ def parse_cli_options(
         "brief": False,
         "color_mode": "never",
         "oneline": False,
+        "stats": 0,
     }
 
     while argv and argv[0].startswith("-"):
@@ -560,6 +562,11 @@ def parse_cli_options(
             exit(255)
         elif allow_brief and strict_startswith("-brief", argv[0]):
             opts["brief"] = True
+            argv.pop(0)
+        elif allow_stats and (
+            strict_startswith("-statistics", argv[0]) or argv[0] == "-stats"
+        ):
+            opts["stats"] += 1
             argv.pop(0)
         elif strict_startswith("-oneline", argv[0]):
             opts["oneline"] = True

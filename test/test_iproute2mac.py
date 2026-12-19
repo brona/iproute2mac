@@ -60,6 +60,14 @@ en2: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500 index 8
 \tstatus: inactive
 """
 
+NETSTAT_IBDN_FIXTURE = """\
+Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll Drop
+lo0        16384 <Link#1>                         12345     0    2345678    12346     0    2345679     0   0
+lo0        16384 127           127.0.0.1          12345     -    2345678    12346     -    2345679     -   -
+en0        1500  <Link#6>      00:11:22:33:44:55   1000     2     500000      900     1     400000     0   3
+en1*       1500  <Link#7>      00:11:22:33:44:66      0     0          0        0     0          0     0   0
+"""
+
 NETWORKSETUP_FIXTURE = """\
 Hardware Port: Thunderbolt Bridge
 Device: bridge0
@@ -239,6 +247,77 @@ class TestIpModule(unittest.TestCase):
         )
         self.assertIn("1: lo0: <UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP>", out)
         self.assertNotIn(" status ", out)
+
+    def test_link_stats_parses_netstat(self):
+        with patch(
+            "ip.subprocess.run",
+            return_value=completed(stdout=NETSTAT_IBDN_FIXTURE),
+        ):
+            stats = ip.link_stats()
+        self.assertEqual(sorted(stats), ["en0", "en1", "lo0"])
+        self.assertEqual(
+            stats["en0"],
+            {
+                "rx": {"bytes": 500000, "packets": 1000, "errors": 2},
+                "tx": {
+                    "bytes": 400000,
+                    "packets": 900,
+                    "errors": 1,
+                    "dropped": 3,
+                    "collisions": 0,
+                },
+            },
+        )
+
+    def test_link_stats_lines_like_iproute2(self):
+        with patch(
+            "ip.subprocess.run",
+            return_value=completed(stdout=NETSTAT_IBDN_FIXTURE),
+        ):
+            lines = ip.link_stats_lines(ip.link_stats()["lo0"])
+        self.assertEqual(
+            lines,
+            [
+                "    RX:  bytes packets errors",
+                "       2345678   12345      0 ",
+                "    TX:  bytes packets errors dropped collsns",
+                "       2345679   12346      0       0       0 ",
+            ],
+        )
+
+    def test_stats_option_counts_for_ip_only(self):
+        for flag in ["-s", "-stats", "-statistics"]:
+            opts = iproute2mac.parse_cli_options(
+                [flag, "-s", "link"], "ip", ip.do_help, allow_stats=True
+            )
+            self.assertEqual(opts["stats"], 2)
+        with (
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            iproute2mac.parse_cli_options(["-s", "link"], "bridge", ip.do_help)
+        self.assertEqual(ctx.exception.code, 255)
+
+    def test_link_show_prints_stats(self):
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == iproute2mac.NETSTAT:
+                return completed(stdout=NETSTAT_IBDN_FIXTURE)
+            return completed(stdout=IFCONFIG_FIXTURE)
+
+        buf = io.StringIO()
+        with (
+            patch("ip.SHOW_STATS", 1),
+            patch("ip.subprocess.run", side_effect=fake_run),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_link_show(
+                ["dev", "lo0"], -1, False, False, "none", False, False
+            )
+        self.assertTrue(ok)
+        out = buf.getvalue().splitlines()
+        rx = out.index("    RX:  bytes packets errors")
+        self.assertTrue(out[rx - 1].startswith("    link/loopback"))
+        self.assertEqual(out[rx + 1], "       2345678   12345      0 ")
 
     def test_route_replace_adds_when_delete_fails_and_preserves_blackhole(
         self,
