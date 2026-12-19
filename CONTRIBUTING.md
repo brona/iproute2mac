@@ -10,17 +10,16 @@ The `ip` and `bridge` commands have source here:
 
 ## Objectives of the project
 
-The primary goal is to help humans who are used to `ip` command with basic networking troubleshooting on macOS, especially when using VPNs, multiple NICs and other every day setups.
+1. **Human troubleshooting (Primary):** Help users familiar with `iproute2` perform everyday network debugging on macOS (VPNs, multiple NICs, etc.).
+2. **Scripting compatibility (Secondary):** Allow Linux `iproute2` scripts, build systems, and dev tools to run on macOS by matching exit codes, output formatting, and STDERR/STDOUT behaviour where practical. *(Not intended for embedding in production-grade systems, as full correctness and reliability cannot be guaranteed.)*
+3. **Quality-of-life conveniences (Optional):** Provide macOS-specific enhancements that are meaningful to users, such as `ip link set en0 address random` and `ip link set en0 address factory`.
 
-The secondary goal is to provide a compatibility layer for scripting - to allow scripts utilising `ip` command on Linux-based systems to run on macOS. We should not diverge from iproute2 behaviour. This means we should aim to match exit codes, output formatting and STDERR/STDOUT behaviour. This can be helpful for build systems and other dev tools, however generally we shouldn't aim at embedding iproute2mac into any production grade system as at this point we can't guarantee correctness or general reliability.
+### Guidelines for contributors and agents
 
-**Exception for commands with side effects:** Unlike `iproute2`, commands that modify system state print the underlying macOS command (`Executing: ...`) by default, regardless of whether `stdout` is a TTY. Because AI agents and automation frequently invoke `iproute2mac` via non-TTY subprocesses—and modifying network state (especially via `sudo`) is risky—keeping these commands visible by default ensures callers and operators always see what is being executed. Larger systems or scripts that assert specific or empty `stdout` are expected to opt out by setting `IPROUTE2MAC_QUIET=1` (errors on failed commands are still printed to STDERR).
-
-**State files:** Ephemeral state that macOS does not track natively (`names.json`, `units.json`, `tc.json`) is stored under `/var/run/iproute2mac/` (overridable via `IPROUTE2MAC_RUNDIR` for testing) and written atomically as `root` (`0644`) via `save_state()`. Keep all values read from state files validated (e.g. against `ifconfig -l` or numeric formats) before passing them to `sudo` commands.
-
-The last goal is to optionally provide quality of life enhancements and convenience features to the existing `ip` commands which are meaningful to iproute2mac users. For example we have `ip link set en0 address random` and `ip link set en0 address factory`, which do not have equivalents in iproute2.
-
-**When porting features from iproute2 to iproute2mac, the general principle should be predictable and fail-safe behaviour.** Exiting with "Not implemented", is preferred over dummy or made-up information being provided, or quietly dropping unimplemented options or commands. We shouldn't confuse our clients or create any inconsistencies. Practically, if the underlying Linux/macOS stacks differ too much, the script should terminate with error code rather than pretend it works or implement some hacky band aid type solution.
+* **Predictable, fail-safe behaviour:** Exiting with `"not implemented"` (non-zero) is preferred over returning dummy/made-up data, silently dropping unsupported options, or implementing hacky workarounds when Linux and macOS stacks differ too much.
+* **Match `iproute2` CLI semantics:** Aim to match `iproute2` exit codes (`2` on kernel refusal, `1` on unknown device, `255` on usage/not-implemented), JSON fields, and text formatting.
+* **Side-effect visibility (explicit exception):** Unlike `iproute2`, commands that modify system state print what they run (`Executing: ...`, `Writing state ...`) by default, regardless of whether `stdout` is a TTY. Because AI agents and automation frequently invoke `iproute2mac` via non-TTY subprocesses—and modifying network state (especially via `sudo`) is risky—keeping these actions visible ensures callers and operators always see what is happening. Larger systems or scripts that assert specific or empty `stdout` should opt out with `IPROUTE2MAC_QUIET=1` (errors on failed commands are still printed to STDERR).
+* **State files & `sudo` safety:** Ephemeral state that macOS does not track natively (`names.json`, `units.json`, `tc.json`) is stored under `/var/run/iproute2mac/` (overridable via `IPROUTE2MAC_RUNDIR` for testing) and written atomically as `root` (`0644`) via `save_state()`. Always validate values read from state files (e.g. against `ifconfig -l` or numeric formats) before passing them to `sudo` commands.
 
 ## Developer Setup
 To test your code it can be useful to create an alias with the following command in your terminal:
