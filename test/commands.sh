@@ -207,6 +207,60 @@ $ip_cmd a s
 
 ! $ip_cmd addr asdf
 
+## flush
+
+$ip_cmd addr add 192.0.2.201/32 dev lo0
+$ip_cmd addr add 192.0.2.202/32 dev lo0
+$ip_cmd -6 addr add 2001:db8:ffff::1/128 dev lo0
+$ip_cmd addr show dev lo0 | grep 'inet 192.0.2.201/32'
+
+$ip_cmd -4 addr flush lo0 to 192.0.2.201/32
+! $ip_cmd addr show dev lo0 | grep '192.0.2.201'
+$ip_cmd addr show dev lo0 | grep 'inet 192.0.2.202/32'
+
+$ip_cmd addr flush dev lo0 scope global to 192.0.2.0/24
+! $ip_cmd addr show dev lo0 | grep '192.0.2.202'
+
+$ip_cmd -6 addr flush dev lo0 scope link to 2001:db8:ffff::/64
+$ip_cmd addr show dev lo0 | grep 'inet6 2001:db8:ffff::1/128'
+
+$ip_cmd -6 addr flush dev lo0 scope global to 2001:db8:ffff::/64
+! $ip_cmd addr show dev lo0 | grep '2001:db8:ffff::1'
+$ip_cmd addr show dev lo0 | grep 'inet 127.0.0.1/8'
+
+! $ip_cmd addr flush
+
+! $ip_cmd addr flush dev iproute2mac0
+
+## add, change, replace
+
+kdev=$(sudo ifconfig feth create)
+sudo ifconfig $kdev up
+# a host address without a prefix length, like iproute2
+$ip_cmd addr add 192.0.2.241 dev $kdev
+$ip_cmd addr show dev $kdev | grep 'inet 192.0.2.241/32'
+! $ip_cmd addr add 192.0.2.241/32 dev $kdev
+$ip_cmd addr replace 192.0.2.241/32 dev $kdev
+$ip_cmd addr add 192.0.2.242/24 brd 192.0.2.127 dev $kdev
+$ip_cmd addr show dev $kdev | grep 'inet 192.0.2.242/24 brd 192.0.2.127'
+$ip_cmd addr add 192.0.2.243/32 dev $kdev scope global
+
+dad_count=$(sysctl -n net.inet6.ip6.dad_count)
+$ip_cmd -6 addr add 2001:db8:241::1/64 dev $kdev nodad
+ifconfig $kdev | grep '2001:db8:241::1 '
+! ifconfig $kdev | grep '2001:db8:241::1 .*tentative'
+test "$(sysctl -n net.inet6.ip6.dad_count)" = "$dad_count"
+$ip_cmd -6 addr change 2001:db8:241::1/64 dev $kdev preferred_lft 0 valid_lft 3600
+ifconfig -L $kdev | grep -E '2001:db8:241::1 .*pltime 0 vltime 3600'
+
+! $ip_cmd addr add 192.0.2.244/32 dev $kdev scope link
+! $ip_cmd addr add 192.0.2.244/32 dev $kdev noprefixroute
+! $ip_cmd addr add 192.0.2.244/32 dev $kdev valid_lft 60
+! $ip_cmd addr show dev $kdev | grep 192.0.2.244
+! $ip_cmd addr add 192.0.2.244/32 dev ipr2mnone0
+! $ip_cmd addr add 192.0.2.244/32
+sudo ifconfig $kdev destroy
+
 ## brief format tests
 
 # Test basic -br addr show

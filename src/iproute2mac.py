@@ -30,6 +30,7 @@ ROUTE = "/sbin/route"
 NETSTAT = "/usr/sbin/netstat"
 NDP = "/usr/sbin/ndp"
 ARP = "/usr/sbin/arp"
+SYSCTL = "/usr/sbin/sysctl"
 NETWORKSETUP = "/usr/sbin/networksetup"
 
 HELP_ADDENDUM = """iproute2mac
@@ -82,6 +83,11 @@ def execute_cmd(cmd, check=True):
     if check:
         exit(2)
     return False
+
+
+def not_implemented(what, why):
+    perror('iproute2mac: "%s" is not implemented, %s.' % (what, why))
+    exit(255)
 
 
 def json_dump(data, pretty):
