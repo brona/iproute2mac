@@ -218,13 +218,16 @@ class TestExecuteCmd(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
 
     def test_failure_returns_false_when_not_checked(self):
-        ret, _, _, err = self.run_cmd(
-            [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
-            completed(returncode=1, stderr="ifconfig: denied"),
-            check=False,
-        )
-        self.assertFalse(ret)
-        self.assertIn("ifconfig: denied", err)
+        # an expected failure is quiet, unless verbose
+        for verbose, expected in [(False, ""), (True, "ifconfig: denied\n")]:
+            ret, _, _, err = self.run_cmd(
+                [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
+                completed(returncode=1, stderr="ifconfig: denied"),
+                verbose=verbose,
+                check=False,
+            )
+            self.assertFalse(ret)
+            self.assertEqual(err, expected)
 
     def test_route_refusal_is_a_failure(self):
         # route(8) exits with 0 when the routing socket refuses the change
@@ -396,8 +399,8 @@ class TestIpModule(unittest.TestCase):
     ):
         calls = []
 
-        def fake_exec(cmd):
-            calls.append(cmd)
+        def fake_exec(cmd, check=True):
+            calls.append((cmd, check))
             return "delete" not in cmd
 
         with patch("ip.execute_cmd", side_effect=fake_exec):
@@ -406,22 +409,28 @@ class TestIpModule(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                [
-                    "/usr/bin/sudo",
-                    "/sbin/route",
-                    "delete",
-                    "192.0.2.0/24",
-                    "127.0.0.1",
-                    "-blackhole",
-                ],
-                [
-                    "/usr/bin/sudo",
-                    "/sbin/route",
-                    "add",
-                    "192.0.2.0/24",
-                    "127.0.0.1",
-                    "-blackhole",
-                ],
+                (
+                    [
+                        "/usr/bin/sudo",
+                        "/sbin/route",
+                        "-n",
+                        "delete",
+                        "192.0.2.0/24",
+                    ],
+                    False,
+                ),
+                (
+                    [
+                        "/usr/bin/sudo",
+                        "/sbin/route",
+                        "-n",
+                        "add",
+                        "192.0.2.0/24",
+                        "127.0.0.1",
+                        "-blackhole",
+                    ],
+                    True,
+                ),
             ],
         )
 
@@ -639,6 +648,158 @@ class TestIpAddr(unittest.TestCase):
         ):
             ip.do_addr_flush(["dev", "nope0"], -1)
         self.assertEqual(ctx.exception.code, 1)
+
+
+class TestIpRoute(unittest.TestCase):
+    def assert_exit(self, code, func, *args):
+        with (
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            func(*args)
+        self.assertEqual(ctx.exception.code, code)
+
+    def test_parse_route(self):
+        route = ip.parse_route(
+            [
+                "192.0.2.0/24",
+                "nexthop",
+                "via",
+                "10.0.0.1",
+                "dev",
+                "en0",
+                "src",
+                "10.0.0.5",
+                "mtu",
+                "lock",
+                "1400",
+                "table",
+                "main",
+                "proto",
+                "static",
+            ],
+            -1,
+        )
+        self.assertEqual(
+            route,
+            {
+                "type": "unicast",
+                "prefix": "192.0.2.0/24",
+                "via": "10.0.0.1",
+                "dev": "en0",
+                "src": "10.0.0.5",
+                "mtu_lock": True,
+                "mtu": "1400",
+                "inet6": False,
+            },
+        )
+        self.assertEqual(
+            ip.parse_route(["unreachable", "2001:db8::/32"], -1)["type"],
+            "unreachable",
+        )
+        self.assertTrue(
+            ip.parse_route(["default", "via", "fe80::1"], -1)["inet6"]
+        )
+
+    def test_parse_route_errors(self):
+        for argv in [
+            [],
+            ["blackhole"],
+            ["192.0.2.0/24", "nexthop", "via"],
+            ["192.0.2.0/24", "mtu", "big"],
+            ["192.0.2.0/24", "via"],
+            ["192.0.2.0/24", "weight", "2"],
+        ]:
+            self.assertIsNone(ip.parse_route(argv, -1), argv)
+
+    def test_parse_route_not_implemented_exits_255(self):
+        for argv in [
+            ["throw", "192.0.2.0/24"],
+            ["192.0.2.0/24", "via", "10.0.0.1", "metric", "10"],
+            ["192.0.2.0/24", "via", "10.0.0.1", "table", "100"],
+            ["192.0.2.0/24", "via", "10.0.0.1", "proto", "bgp"],
+            ["192.0.2.0/24", "via", "10.0.0.1", "onlink"],
+        ]:
+            self.assert_exit(255, ip.parse_route, argv, -1)
+
+    def test_route_commands(self):
+        cmd = ip.route_add_cmd(
+            ip.parse_route(
+                [
+                    "2001:db8::/32",
+                    "via",
+                    "fe80::1",
+                    "dev",
+                    "en0",
+                    "src",
+                    "fe80::5",
+                    "mtu",
+                    "1400",
+                ],
+                -1,
+            )
+        )
+        self.assertEqual(
+            cmd[2:],
+            [
+                "-n",
+                "add",
+                "-inet6",
+                "2001:db8::/32",
+                "fe80::1%en0",
+                "-ifp",
+                "en0",
+                "-ifa",
+                "fe80::5",
+                "-mtu",
+                "1400",
+            ],
+        )
+        cmd = ip.route_add_cmd(
+            ip.parse_route(["192.0.2.0/24", "dev", "utun1"], -1)
+        )
+        self.assertEqual(cmd[-3:], ["192.0.2.0/24", "-interface", "utun1"])
+        cmd = ip.route_add_cmd(
+            ip.parse_route(["prohibit", "192.0.2.0/24"], -1)
+        )
+        self.assertEqual(cmd[-2:], ["127.0.0.1", "-reject"])
+        cmd = ip.route_del_cmd(
+            ip.parse_route(["192.0.2.0/24", "via", "10.0.0.1"], -1)
+        )
+        self.assertEqual(cmd[2:], ["-n", "delete", "192.0.2.0/24", "10.0.0.1"])
+        self.assert_exit(
+            255, ip.route_add_cmd, ip.parse_route(["192.0.2.0/24"], -1)
+        )
+
+    def test_route_change(self):
+        calls = []
+
+        def fake_exec(cmd, check=True):
+            calls.append(cmd[3])
+            return True
+
+        with patch("ip.execute_cmd", side_effect=fake_exec):
+            ip.do_route_change(["192.0.2.0/24", "via", "10.0.0.2"], -1)
+            # route(8) cannot change the type of a route
+            ip.do_route_change(["blackhole", "192.0.2.0/24"], -1)
+        self.assertEqual(calls, ["change", "delete", "add"])
+
+    def test_route_list_shows_unreachable(self):
+        netstat_out = (
+            "Routing tables\n\nInternet:\n"
+            "Destination        Gateway            Flags        Netif Expire\n"
+            "192.0.2/24         127.0.0.1          UGSRc          lo0\n"
+        )
+        buf = io.StringIO()
+        with (
+            patch(
+                "ip.subprocess.run", return_value=completed(stdout=netstat_out)
+            ),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_route_list([], -1, False, False, "none")
+        self.assertTrue(ok)
+        self.assertEqual(buf.getvalue(), "unreachable 192.0.2.0/24\n")
 
 
 class TestBridgeModule(unittest.TestCase):
