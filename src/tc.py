@@ -192,7 +192,7 @@ def root_cmd(cmd, input=None):
     """Run a command as root like execute_cmd(), return its output."""
     if os.geteuid() != 0:
         cmd = [SUDO] + cmd
-    if VERBOSE:
+    if not QUIET:
         print("Executing: %s" % " ".join(cmd))
     res = subprocess.run(cmd, input=input, capture_output=True, text=True)
     if res.returncode != 0:
@@ -227,8 +227,8 @@ def tc_apply(state):
             state["token"] = m.group(1) if m else None
     else:
         root_cmd([PFCTL, "-a", PF_ANCHOR, "-F", "all"])
-        if state.get("token"):
-            root_cmd([PFCTL, "-X", state["token"]])
+        if state.get("token") and str(state["token"]).isdigit():
+            root_cmd([PFCTL, "-X", str(state["token"])])
         state.pop("token", None)
     save_state(TC_FILE, state)
 

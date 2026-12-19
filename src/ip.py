@@ -1249,7 +1249,7 @@ def do_link_del(argv, af):
 
     destroy = [ifname]
     if entry:
-        if entry.get("hidden"):
+        if entry.get("hidden") and entry["hidden"] in existing:
             destroy.append(entry["hidden"])
         # deleting an end of a veth deletes the pair
         peer = entry.get("peer")

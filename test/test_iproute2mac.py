@@ -214,10 +214,10 @@ def completed(returncode=0, stdout="", stderr=""):
 
 
 class TestExecuteCmd(unittest.TestCase):
-    def run_cmd(self, cmd, res, verbose=False, euid=501, **kwargs):
+    def run_cmd(self, cmd, res, quiet=False, euid=501, **kwargs):
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("iproute2mac.VERBOSE", verbose),
+            patch("iproute2mac.QUIET", quiet),
             patch("iproute2mac.os.geteuid", return_value=euid),
             patch("iproute2mac.subprocess.run", return_value=res) as run,
             patch("sys.stdout", out),
@@ -226,19 +226,19 @@ class TestExecuteCmd(unittest.TestCase):
             ret = iproute2mac.execute_cmd(cmd, **kwargs)
         return ret, run, out.getvalue(), err.getvalue()
 
-    def test_quiet_on_success_without_terminal(self):
+    def test_quiet_on_success_when_requested(self):
         ret, _, out, err = self.run_cmd(
             [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
             completed(stdout="noise\n"),
+            quiet=True,
         )
         self.assertTrue(ret)
         self.assertEqual((out, err), ("", ""))
 
-    def test_verbose_prints_the_command(self):
+    def test_prints_the_command_by_default(self):
         _, _, out, _ = self.run_cmd(
             [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
             completed(),
-            verbose=True,
         )
         self.assertIn("Executing: /usr/bin/sudo /sbin/ifconfig en0 up", out)
 
@@ -251,12 +251,12 @@ class TestExecuteCmd(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
 
     def test_failure_returns_false_when_not_checked(self):
-        # an expected failure is quiet, unless verbose
-        for verbose, expected in [(False, ""), (True, "ifconfig: denied\n")]:
+        # an expected failure is quiet only when IPROUTE2MAC_QUIET is set
+        for quiet, expected in [(True, ""), (False, "ifconfig: denied\n")]:
             ret, _, _, err = self.run_cmd(
                 [iproute2mac.SUDO, iproute2mac.IFCONFIG, "en0", "up"],
                 completed(returncode=1, stderr="ifconfig: denied"),
-                verbose=verbose,
+                quiet=quiet,
                 check=False,
             )
             self.assertFalse(ret)
@@ -1100,11 +1100,18 @@ class TestState(unittest.TestCase):
 
     def test_save_state_with_sudo_renames_a_temporary_file(self):
         path = iproute2mac.NAMES_FILE
+        out = io.StringIO()
         with (
+            patch("iproute2mac.QUIET", False),
             patch("iproute2mac.os.geteuid", return_value=501),
             patch("iproute2mac.subprocess.run") as run,
+            patch("sys.stdout", out),
         ):
             iproute2mac.save_state(path, {})
+        self.assertEqual(
+            out.getvalue(),
+            "Writing state (sudo): %s\n" % path,
+        )
         cmds = [c.args[0] for c in run.call_args_list]
         self.assertEqual(
             cmds,
@@ -1351,6 +1358,17 @@ class TestIpLink(unittest.TestCase):
         self.run_ip(ip.do_addr_del, ["192.0.2.1/24", "dev", "d0"], -1)
         self.assertEqual(self.cmds[0][1], "feth0")
 
+    def test_del_ignores_nonexistent_hidden_interface(self):
+        self.ifaces.add("feth0")
+        with patch("iproute2mac.os.geteuid", return_value=0):
+            iproute2mac.names_save(
+                {"d0": {"ifname": "feth0", "kind": "dummy", "hidden": "bogus;x"}}
+            )
+        self.assertTrue(self.run_ip(ip.do_link_del, ["d0"], -1))
+        self.assertEqual(
+            self.cmds, [[iproute2mac.IFCONFIG, "feth0", "destroy"]]
+        )
+
 
 class TestTc(unittest.TestCase):
     def setUp(self):
@@ -1550,6 +1568,13 @@ class TestTc(unittest.TestCase):
         self.assertEqual(
             out.getvalue(),
             "qdisc netem 8001: dev en0 root delay 10ms loss 1%\n",
+        )
+
+    def test_tc_apply_ignores_non_numeric_token(self):
+        state = {"token": "not-a-number", "links": {}}
+        self.run_tc(tc.tc_apply, state)
+        self.assertEqual(
+            self.cmds, [[tc.PFCTL, "-a", tc.PF_ANCHOR, "-F", "all"]]
         )
 
 

@@ -40,7 +40,7 @@ Provided functionality is limited and command output is not fully compatible wit
 For advanced usage use netstat, ifconfig, ndp, arp, route and networksetup directly."""  # noqa: E501
 
 
-VERBOSE = sys.stdout.isatty() or bool(os.environ.get("IPROUTE2MAC_VERBOSE"))
+QUIET = bool(os.environ.get("IPROUTE2MAC_QUIET"))
 
 
 # Helper functions
@@ -64,20 +64,20 @@ def execute_cmd(cmd, check=True):
         cmd = cmd[1:]
     if not cmd or cmd == [SUDO]:
         raise ValueError("execute_cmd requires a command")
-    if VERBOSE:
+    if not QUIET:
         print("Executing: %s" % " ".join(cmd))
     res = subprocess.run(cmd, capture_output=True, text=True)
     # route(8) exits with 0 when the routing socket refuses the change
     tool = cmd[1] if cmd[0] == SUDO else cmd[0]
     refused = tool == ROUTE and "writing to routing socket" in res.stderr
     if res.returncode == 0 and not refused:
-        if VERBOSE:
+        if not QUIET:
             if res.stderr:
                 perror(res.stderr.strip())
             if res.stdout:
                 print(res.stdout, end="")
         return True
-    if check or VERBOSE:
+    if check or not QUIET:
         if res.stderr:
             perror(res.stderr.strip())
         if res.stdout:
@@ -113,6 +113,9 @@ def save_state(path, state):
     """
     data = json.dumps(state, indent=2, sort_keys=True) + "\n"
     tmp = path + ".tmp"
+    if not QUIET:
+        via = " (sudo)" if os.geteuid() != 0 else ""
+        print("Writing state%s: %s" % (via, path))
     if os.geteuid() == 0:
         os.makedirs(RUNDIR, exist_ok=True)
         with open(tmp, "w") as f:

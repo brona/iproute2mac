@@ -107,14 +107,14 @@ $ip_cmd -c rou get 127.0.0.1
 
 ## add/delete
 
-# like iproute2, silent on success when the output is not a terminal
-test -z "$($ip_cmd route add $ip_dest via $ip_via)"
+# prints the command being run by default, silent on success with IPROUTE2MAC_QUIET=1
+$ip_cmd route add $ip_dest via $ip_via | grep "^Executing: "
 netstat -anr | grep "$ip_dest" | grep "$ip_via"
 
 $ip_cmd route delete $ip_dest via $ip_via
 ! netstat -anr | grep "$ip_dest"
 
-IPROUTE2MAC_VERBOSE=1 $ip_cmd route add $ip_dest via $ip_via | grep "^Executing: "
+test -z "$(IPROUTE2MAC_QUIET=1 $ip_cmd route add $ip_dest via $ip_via)"
 netstat -anr | grep "$ip_dest" | grep "$ip_via"
 
 # exit status 2 when the change is refused, without the usage
@@ -163,7 +163,7 @@ $ip_cmd route del $ip_dest
 
 ## replace creates a missing route, change modifies it
 
-test -z "$($ip_cmd route replace $ip_dest via $ip_via 2>&1)"
+test -z "$(IPROUTE2MAC_QUIET=1 $ip_cmd route replace $ip_dest via $ip_via 2>&1)"
 netstat -anr | grep "$ip_dest" | grep "$ip_via"
 $ip_cmd route replace $ip_dest via $ip_prefix.97
 netstat -anr | grep "$ip_dest" | grep "$ip_prefix.97"
