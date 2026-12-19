@@ -92,6 +92,83 @@ def not_implemented(what, why):
     exit(255)
 
 
+RUNDIR = os.environ.get("IPROUTE2MAC_RUNDIR", "/var/run/iproute2mac")
+NAMES_FILE = os.path.join(RUNDIR, "names.json")
+UNITS_FILE = os.path.join(RUNDIR, "units.json")
+
+
+def load_state(path):
+    """A state that iproute2mac saved in RUNDIR, {} when there is none."""
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    """
+    Save a state of iproute2mac in RUNDIR, as root. A temporary file renamed
+    to path replaces it at once: a reader never gets a partial state.
+    """
+    data = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    tmp = path + ".tmp"
+    if os.geteuid() == 0:
+        os.makedirs(RUNDIR, exist_ok=True)
+        with open(tmp, "w") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        return
+    subprocess.run([SUDO, "/bin/mkdir", "-p", RUNDIR], check=True)
+    subprocess.run(
+        [SUDO, "/usr/bin/tee", tmp],
+        input=data,
+        text=True,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+    subprocess.run([SUDO, "/bin/chmod", "644", tmp], check=True)
+    subprocess.run([SUDO, "/bin/mv", "-f", tmp, path], check=True)
+
+
+def names_load():
+    """{name: {"ifname": macOS name, "kind": ...}} of the existing links that
+    "ip link add" created."""
+    names = load_state(NAMES_FILE)
+    if not names:
+        return {}
+    res = subprocess.run([IFCONFIG, "-l"], capture_output=True, text=True)
+    existing = set(res.stdout.split())
+    return {k: v for k, v in names.items() if v.get("ifname") in existing}
+
+
+def names_save(names):
+    save_state(NAMES_FILE, names)
+
+
+def kernel_ifname(name, names=None):
+    """macOS name of an interface given by its name or its macOS name."""
+    if names is None:
+        names = names_load()
+    entry = names.get(name)
+    return entry["ifname"] if entry else name
+
+
+def ifname_aliases(names=None):
+    """{macOS name: name} of the interfaces that "ip link add" created."""
+    if names is None:
+        names = names_load()
+    return {v["ifname"]: k for k, v in names.items()}
+
+
+def hidden_ifnames(names=None):
+    """macOS names of the interfaces that "ip link add" uses internally."""
+    if names is None:
+        names = names_load()
+    return {v["hidden"] for v in names.values() if v.get("hidden")}
+
+
 def json_dump(data, pretty):
     if pretty:
         print(json.dumps(data, indent=4))

@@ -5,8 +5,13 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+
+# the state that "ip link add" saves goes to a directory of the tests
+STATE_DIR = tempfile.TemporaryDirectory(prefix="iproute2mac-test-")
+os.environ["IPROUTE2MAC_RUNDIR"] = STATE_DIR.name
 
 sys.path.insert(
     0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -66,6 +71,20 @@ lo0        16384 <Link#1>                         12345     0    2345678    1234
 lo0        16384 127           127.0.0.1          12345     -    2345678    12346     -    2345679     -   -
 en0        1500  <Link#6>      00:11:22:33:44:55   1000     2     500000      900     1     400000     0   3
 en1*       1500  <Link#7>      00:11:22:33:44:66      0     0          0        0     0          0     0   0
+"""
+
+IFCONFIG_FETH_FIXTURE = """\
+feth0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500 index 20
+\tether 02:aa:bb:cc:dd:01
+\tstatus: active
+feth1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500 index 21
+\tether 02:aa:bb:cc:dd:02
+\tstatus: active
+"""
+
+NETSTAT_FETH_FIXTURE = """\
+Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll Drop
+feth0      1500  <Link#20>     02:aa:bb:cc:dd:01     10     0       1000       20     0       2000     0   0
 """
 
 IFCONFIG_LO_FIXTURE = """\
@@ -1056,6 +1075,280 @@ class TestIpNeigh(unittest.TestCase):
                 [iproute2mac.NDP, "-d", "fe80::5%feth0"],
             ],
         )
+
+
+class TestState(unittest.TestCase):
+    def setUp(self):
+        for f in [iproute2mac.NAMES_FILE, iproute2mac.UNITS_FILE]:
+            if os.path.exists(f):
+                os.remove(f)
+
+    def test_rundir_of_the_tests(self):
+        self.assertEqual(iproute2mac.RUNDIR, STATE_DIR.name)
+
+    def test_save_state_as_root(self):
+        with patch("iproute2mac.os.geteuid", return_value=0):
+            iproute2mac.save_state(iproute2mac.UNITS_FILE, {"a": "feth0"})
+        self.assertEqual(
+            iproute2mac.load_state(iproute2mac.UNITS_FILE), {"a": "feth0"}
+        )
+        self.assertFalse(os.path.exists(iproute2mac.UNITS_FILE + ".tmp"))
+        self.assertEqual(
+            os.stat(iproute2mac.UNITS_FILE).st_mode & 0o777, 0o644
+        )
+
+    def test_save_state_with_sudo_renames_a_temporary_file(self):
+        path = iproute2mac.NAMES_FILE
+        with (
+            patch("iproute2mac.os.geteuid", return_value=501),
+            patch("iproute2mac.subprocess.run") as run,
+        ):
+            iproute2mac.save_state(path, {})
+        cmds = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(
+            cmds,
+            [
+                [iproute2mac.SUDO, "/bin/mkdir", "-p", iproute2mac.RUNDIR],
+                [iproute2mac.SUDO, "/usr/bin/tee", path + ".tmp"],
+                [iproute2mac.SUDO, "/bin/chmod", "644", path + ".tmp"],
+                [iproute2mac.SUDO, "/bin/mv", "-f", path + ".tmp", path],
+            ],
+        )
+        self.assertEqual(run.call_args_list[1].kwargs["input"], "{}\n")
+
+    def test_names_load(self):
+        with patch("iproute2mac.subprocess.run") as run:
+            self.assertEqual(iproute2mac.names_load(), {})
+        # nothing to run without a state
+        run.assert_not_called()
+        names = {
+            "d0": {"ifname": "feth0", "kind": "dummy", "hidden": "feth1"},
+            "gone0": {"ifname": "feth9", "kind": "dummy"},
+        }
+        with patch("iproute2mac.os.geteuid", return_value=0):
+            iproute2mac.names_save(names)
+        with patch(
+            "iproute2mac.subprocess.run",
+            return_value=completed(stdout="lo0 feth0 feth1\n"),
+        ):
+            names = iproute2mac.names_load()
+        # the interfaces destroyed outside iproute2mac are gone
+        self.assertEqual(list(names), ["d0"])
+        self.assertEqual(iproute2mac.kernel_ifname("d0", names), "feth0")
+        self.assertEqual(iproute2mac.kernel_ifname("en0", names), "en0")
+        self.assertEqual(iproute2mac.ifname_aliases(names), {"feth0": "d0"})
+        self.assertEqual(iproute2mac.hidden_ifnames(names), {"feth1"})
+
+
+class TestIpLink(unittest.TestCase):
+    def setUp(self):
+        for f in [iproute2mac.NAMES_FILE, iproute2mac.UNITS_FILE]:
+            if os.path.exists(f):
+                os.remove(f)
+        self.ifaces = {"lo0", "en0"}
+        self.cmds = []
+        self.fail = None
+        self.ifconfig_out = {}
+
+    def fake_run(self, cmd, **kwargs):
+        if cmd == [iproute2mac.IFCONFIG, "-l"]:
+            return completed(stdout=" ".join(sorted(self.ifaces)) + "\n")
+        if cmd[:2] == [iproute2mac.IFCONFIG, "-v"]:
+            return completed(stdout=IFCONFIG_FETH_FIXTURE)
+        if cmd[0] == iproute2mac.NETSTAT:
+            return completed(stdout=NETSTAT_FETH_FIXTURE)
+        if cmd[0] == iproute2mac.IFCONFIG:
+            return completed(stdout=self.ifconfig_out.get(cmd[1], ""))
+        return completed()
+
+    def fake_exec(self, cmd, check=True):
+        cmd = cmd[1:]
+        self.cmds.append(cmd)
+        if self.fail and self.fail in cmd:
+            if check:
+                exit(2)
+            return False
+        if cmd[-1] == "create":
+            self.ifaces.add(cmd[1])
+        elif cmd[-1] == "destroy":
+            self.ifaces.discard(cmd[1])
+        return True
+
+    def run_ip(self, func, *args):
+        with (
+            patch("ip.subprocess.run", side_effect=self.fake_run),
+            patch("ip.execute_cmd", side_effect=self.fake_exec),
+            patch("iproute2mac.os.geteuid", return_value=0),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            return func(*args)
+
+    def assert_exit(self, code, func, *args):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_ip(func, *args)
+        self.assertEqual(ctx.exception.code, code)
+
+    def names(self):
+        with patch("ip.subprocess.run", side_effect=self.fake_run):
+            return iproute2mac.names_load()
+
+    def test_add_dummy_with_a_hidden_peer(self):
+        self.assertTrue(
+            self.run_ip(ip.do_link_add, ["d0", "type", "dummy"], -1)
+        )
+        self.assertEqual(
+            self.names(),
+            {"d0": {"ifname": "feth0", "kind": "dummy", "hidden": "feth1"}},
+        )
+        self.assertEqual(
+            self.cmds[:3],
+            [
+                [iproute2mac.IFCONFIG, "feth0", "create"],
+                [iproute2mac.IFCONFIG, "feth1", "create"],
+                [iproute2mac.IFCONFIG, "feth0", "peer", "feth1"],
+            ],
+        )
+        # a random locally administered address
+        lladdr = self.cmds[3]
+        self.assertEqual(lladdr[:3], [iproute2mac.IFCONFIG, "feth0", "lladdr"])
+        self.assertEqual(int(lladdr[3][:2], 16) & 0x03, 0x02)
+        self.assert_exit(2, ip.do_link_add, ["d0", "type", "dummy"], -1)
+
+    def test_add_veth_takes_the_first_free_peer_name(self):
+        self.run_ip(
+            ip.do_link_add, ["a", "type", "veth", "peer", "name", "veth1"], -1
+        )
+        # veth1 is taken, veth0 is free
+        self.run_ip(ip.do_link_add, ["b", "type", "veth"], -1)
+        self.assertEqual(self.names()["b"]["peer"], "veth0")
+        self.run_ip(ip.do_link_add, ["c", "type", "veth"], -1)
+        self.assertEqual(self.names()["c"]["peer"], "veth2")
+        self.assertEqual(self.names()["veth2"]["peer"], "c")
+
+    def test_del_by_the_macos_name_deletes_the_hidden_peer(self):
+        self.run_ip(ip.do_link_add, ["d0", "type", "dummy"], -1)
+        # the hidden peer cannot be deleted alone
+        self.assert_exit(1, ip.do_link_del, ["feth1"], -1)
+        self.cmds = []
+        self.assertTrue(self.run_ip(ip.do_link_del, ["dev", "feth0"], -1))
+        self.assertEqual(
+            self.cmds,
+            [
+                [iproute2mac.IFCONFIG, "feth0", "destroy"],
+                [iproute2mac.IFCONFIG, "feth1", "destroy"],
+            ],
+        )
+        self.assertEqual(self.names(), {})
+        self.assert_exit(1, ip.do_link_del, ["d0"], -1)
+
+    def test_del_an_end_of_a_veth_deletes_the_pair(self):
+        self.run_ip(
+            ip.do_link_add, ["a", "type", "veth", "peer", "name", "b"], -1
+        )
+        self.run_ip(ip.do_link_del, ["b"], -1)
+        self.assertEqual(self.names(), {})
+        self.assertEqual(self.ifaces, {"lo0", "en0"})
+
+    def test_a_failed_add_leaves_nothing(self):
+        self.fail = "vlandev"
+        self.assert_exit(
+            2,
+            ip.do_link_add,
+            ["link", "en0", "name", "v100", "type", "vlan", "id", "100"],
+            -1,
+        )
+        self.assertEqual(self.ifaces, {"lo0", "en0"})
+        self.assertEqual(
+            self.cmds[-1], [iproute2mac.IFCONFIG, "vlan0", "destroy"]
+        )
+        self.assertEqual(self.names(), {})
+        # an unknown parent: nothing is created
+        self.cmds = []
+        self.assert_exit(
+            1,
+            ip.do_link_add,
+            ["link", "nope0", "name", "v100", "type", "vlan", "id", "100"],
+            -1,
+        )
+        self.assertEqual(self.cmds, [])
+
+    def test_a_name_gets_its_former_interface(self):
+        self.run_ip(ip.do_link_add, ["A", "type", "dummy"], -1)
+        self.run_ip(ip.do_link_del, ["A"], -1)
+        self.run_ip(ip.do_link_add, ["B", "type", "dummy"], -1)
+        self.assertNotEqual(self.names()["B"]["ifname"], "feth0")
+        self.run_ip(ip.do_link_add, ["A", "type", "dummy"], -1)
+        self.assertEqual(self.names()["A"]["ifname"], "feth0")
+
+    def test_not_implemented(self):
+        for argv in [
+            ["v0", "type", "vrf", "table", "10"],
+            ["b0", "type", "bond", "mode", "active-backup"],
+            ["br0", "type", "bridge", "stp_state", "1"],
+            ["d0", "type", "dummy", "numtxqueues", "2"],
+        ]:
+            self.assert_exit(255, ip.do_link_add, argv, -1)
+        self.assert_exit(
+            255, ip.do_link_add, ["name", "x" * 16, "type", "dummy"], -1
+        )
+        self.assert_exit(255, ip.do_link_set, ["dev", "en0", "name", "x"], -1)
+        self.assert_exit(255, ip.do_link_set, ["dev", "en0", "netns", "x"], -1)
+
+    def test_set_master_and_nomaster(self):
+        self.run_ip(ip.do_link_add, ["br0", "type", "bridge"], -1)
+        self.run_ip(ip.do_link_add, ["d0", "type", "dummy"], -1)
+        self.cmds = []
+        self.ifconfig_out = {"bridge0": "\tmember: feth0 flags=3<LEARNING>\n"}
+        # the options after master are done too
+        self.assertTrue(
+            self.run_ip(ip.do_link_set, ["d0", "master", "br0", "up"], -1)
+        )
+        self.assertTrue(self.run_ip(ip.do_link_set, ["d0", "nomaster"], -1))
+        self.assertEqual(
+            self.cmds,
+            [
+                [iproute2mac.IFCONFIG, "bridge0", "addm", "feth0"],
+                [iproute2mac.IFCONFIG, "feth0", "up"],
+                [iproute2mac.IFCONFIG, "bridge0", "deletem", "feth0"],
+            ],
+        )
+        self.assert_exit(255, ip.do_link_set, ["d0", "master", "en0"], -1)
+
+    def test_show_the_names(self):
+        self.run_ip(ip.do_link_add, ["d0", "type", "dummy"], -1)
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            ip.SHOW_STATS = 1
+            try:
+                self.run_ip(
+                    ip.link_addr_show,
+                    [],
+                    -1,
+                    False,
+                    False,
+                    "none",
+                    False,
+                    False,
+                    False,
+                )
+            finally:
+                ip.SHOW_STATS = 0
+        lines = out.getvalue().splitlines()
+        # the hidden peer is not shown
+        self.assertNotIn("feth1", out.getvalue())
+        self.assertRegex(lines[0], r"^20: d0: ")
+        self.assertEqual(lines[-1], "    altname feth0")
+        # the statistics of the macOS name
+        self.assertIn("1000", lines[3])
+
+    def test_names_in_route_addr_neigh(self):
+        self.run_ip(ip.do_link_add, ["d0", "type", "dummy"], -1)
+        route = self.run_ip(ip.parse_route, ["192.0.2.0/24", "dev", "d0"], -1)
+        self.assertEqual(route["dev"], "feth0")
+        self.assertEqual(self.run_ip(ip.neigh_dev, "d0"), "feth0")
+        self.cmds = []
+        self.run_ip(ip.do_addr_del, ["192.0.2.1/24", "dev", "d0"], -1)
+        self.assertEqual(self.cmds[0][1], "feth0")
 
 
 class TestBridgeModule(unittest.TestCase):
