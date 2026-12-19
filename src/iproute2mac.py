@@ -10,6 +10,7 @@
   Copyright (c) 2015 Bronislav Robenek <brona@robenek.me>
 """
 
+import ipaddress
 import json
 import os
 import random
@@ -375,6 +376,16 @@ def colorize_op_state(scheme, state, ljust=0):
         return str(state).ljust(ljust)
 
 
+def addr_scope(local):
+    """Scope of an address, as iproute2 names it."""
+    ip = ipaddress.ip_address(local)
+    if ip.is_loopback:
+        return "host"
+    if ip.is_link_local:
+        return "link"
+    return "global"
+
+
 def set_operstate(link, status):
     """Set the operational state and the carrier flag like iproute2."""
     up = "UP" in link["flags"]
@@ -454,6 +465,7 @@ def parse_ifconfig_links(
                 brd_match = re.search(r"broadcast (\d+\.\d+\.\d+\.\d+)", line)
                 if brd_match:
                     addr["broadcast"] = brd_match.group(1)
+                addr["scope"] = addr_scope(local)
                 link["addr_info"] = link.get("addr_info", []) + [addr]
         elif address and re.match(r"^\s+inet6 ", line) and af != 4:
             match = re.search(
@@ -469,6 +481,7 @@ def parse_ifconfig_links(
                 }
                 if peer:
                     addr["address"] = peer
+                addr["scope"] = addr_scope(local)
                 link["addr_info"] = link.get("addr_info", []) + [addr]
         elif match := re.search(r"^\s+status: (\w+)", line):
             status = match.group(1)
