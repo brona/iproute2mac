@@ -3,6 +3,7 @@
 
 import io
 import os
+import socket as std_socket
 import subprocess
 import sys
 import tempfile
@@ -1652,6 +1653,8 @@ class TestSsModule(unittest.TestCase):
         sockets = ss.parse_netstat(NETSTAT_NA_FIXTURE, listening_only=True)
         keep = ss.parse_filter(["sport", "=", ":5353"])
         self.assertEqual([s["netid"] for s in sockets if keep(s)], ["udp4"])
+        keep = ss.parse_filter(["sport = :5353"])
+        self.assertEqual([s["netid"] for s in sockets if keep(s)], ["udp4"])
         keep = ss.parse_filter(
             ["sport", "!=", ":5353", "and", "dport", "eq", "*"]
         )
@@ -1660,6 +1663,7 @@ class TestSsModule(unittest.TestCase):
         self.assertEqual(
             [s["local_port"] for s in sockets if keep(s)], ["8080"]
         )
+        self.assertIsNone(ss.parse_filter(["sport", "=", "127.0.0.1:5353"]))
         self.assertIsNone(ss.parse_filter(["src", "192.0.2.1"]))
 
     def test_ss_socket_fields_of_libproc(self):
@@ -1684,6 +1688,25 @@ class TestSsModule(unittest.TestCase):
                 'users:(("mDNSResponder",pid=42,fd=7))'
             )
         )
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS libproc test")
+    def test_ss_socket_users_real_socket(self):
+        with std_socket.socket(
+            std_socket.AF_INET, std_socket.SOCK_STREAM
+        ) as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+            port = str(sock.getsockname()[1])
+            users = ss.socket_users()
+            owners = users.get(("tcp4", "127.0.0.1", port, "*", "*"), [])
+            flat = [entry for group in owners for entry in group]
+            self.assertTrue(
+                any(
+                    pid == os.getpid() and fd == sock.fileno()
+                    for _, pid, fd in flat
+                ),
+                f"Expected current process pid/fd for port {port}, got {owners}",
+            )
 
     def test_ss_unimplemented_flags_exit_255(self):
         with (

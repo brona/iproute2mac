@@ -327,10 +327,12 @@ def add_users(sockets):
 
 def parse_filter(argv):
     """A predicate for the FILTER of ss: sport and dport compared with =, ==,
-    eq, != or ne to [ADDR]:PORT, joined by and. None if not supported."""
+    eq, != or ne to [:PORT | PORT], joined by and. None if not supported."""
+    if len(argv) == 1:
+        argv = argv[0].split()
     tests = []
     argv = [a for a in argv if a not in ("and", "&&")]
-    if len(argv) % 3:
+    if not argv or len(argv) % 3:
         return None
     for i in range(0, len(argv), 3):
         what, op, value = argv[i : i + 3]
@@ -342,7 +344,12 @@ def parse_filter(argv):
             "ne",
         ):
             return None
-        port = value.rsplit(":", 1)[-1]
+        if ":" in value:
+            addr, port = value.rsplit(":", 1)
+            if addr and addr not in ("*", "0.0.0.0", "::", "[::]"):
+                return None
+        else:
+            port = value
         if not port.isdigit():
             return None
         field = "local_port" if what == "sport" else "peer_port"

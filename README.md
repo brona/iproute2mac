@@ -45,22 +45,11 @@ D) Using [NixOS](https://nixos.org/) (Maintained by [@jiegec](https://github.com
 See https://search.nixos.org/packages?show=iproute2mac&type=packages&query=iproute2mac and [package.nix](https://github.com/NixOS/nixpkgs/blob/master/pkgs/by-name/ip/iproute2mac/package.nix)
 
 
-## Scripting
+## Scripting and side effects
 
-`ip` and `tc` follow `iproute2` conventions for scripts, with one intentional exception for visibility:
-
-* Commands that modify system state print the macOS command being run (`Executing: ...`) by default—especially since they may invoke `sudo`. Set `IPROUTE2MAC_QUIET=1` to suppress this output on success (and on expected failures such as `ip route replace` deleting a missing route).
-* It exits with status 2 when macOS refuses a change, 1 when a device does not exist and 255 on a usage error.
-* It runs the macOS commands without `sudo` when it is run as root.
-* `ip link` shows the `state` of an interface and the `LOWER_UP` or `NO-CARRIER` flag like iproute2.
-
-## State files
-
-Virtual link and traffic-control metadata that macOS does not store natively are kept under `/var/run/iproute2mac/` (owned by `root`, mode `0644`, cleared on reboot; override directory with `IPROUTE2MAC_RUNDIR`):
-
-* `names.json`: maps names created with `ip link add` to macOS interfaces (`fethN`, `vlanN`, `bridgeN`, `bondN`) and hidden `dummy` peers.
-* `units.json`: remembers previously assigned macOS unit numbers per name so recreated links reuse their former unit and new names get unused ones.
-* `tc.json`: stores configured `tc qdisc` metadata (`kind`, `handle`, `parent`, parameters), dummynet pipe IDs, and the `pfctl -E` reference token.
+* **Side-effect visibility:** Commands that modify system state print the underlying macOS action (`Executing: ...`, `Writing state ...`) by default—especially when invoking `sudo`. Scripts requiring exact `iproute2` silent output should set `IPROUTE2MAC_QUIET=1`.
+* **Exit codes & root:** Exits `2` on kernel refusal, `1` on unknown device, and `255` on usage/unsupported errors; runs macOS commands without `sudo` when already running as `root`.
+* **State files:** Virtual link and `tc` metadata (`names.json`, `units.json`, `tc.json`) are stored in `/var/run/iproute2mac/` (root-owned `0644`, cleared on reboot; override with `IPROUTE2MAC_RUNDIR`).
 
 ## Supported commands / Example usage
 
@@ -143,6 +132,7 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   * Show socket statistics `ss -s`
   * Show all sockets (including listening) `ss -a`
   * Show the processes of the sockets `ss -p` (root those of every user)
+  * Filter sockets by port `ss -ltpn sport = :3784`
 * Traffic control (tc), with the dummynet of macOS
   * Delay and drop the packets sent on an interface `tc qdisc add dev en0 root handle 1: netem delay 100ms loss 1%`
   * Limit their rate `tc qdisc add dev en0 root tbf rate 1mbit burst 32kb latency 50ms`, or under a netem `tc qdisc add dev en0 parent 1: tbf rate 1mbit burst 32kb limit 64kb`
@@ -169,13 +159,13 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   - Kept side-effect / `sudo` command logging (`Executing: ...`, `Writing state ...`) on by default regardless of TTY, with `IPROUTE2MAC_QUIET=1` opt-out for scripts (https://github.com/brona/iproute2mac/pull/84)
   - Improved scripting exit codes (`2` on kernel refusal, `1` on unknown device), `route(8)` refusal detection, and running without `sudo` as root (https://github.com/brona/iproute2mac/pull/84, thanks [@vjardin](https://github.com/vjardin))
   - Added `tc` (`tc qdisc` for `netem` and `tbf` backed by macOS `dnctl` and `pfctl`) (https://github.com/brona/iproute2mac/pull/92)
+  - Added `ss -p` process info (via macOS `libproc`) and `sport`/`dport` port filters (https://github.com/brona/iproute2mac/pull/93)
   - Added `ip link add` / `del` (`dummy`, `veth`, `vlan`, `bridge`, `bond`) and `ip link set` `master` / `nomaster`, tracking names and unit mappings in `/var/run/iproute2mac/` (`names.json`, `units.json`) (https://github.com/brona/iproute2mac/pull/91)
-  - Added `ip neigh add` / `del` / `change` / `replace` and improved `ip neigh flush` to preserve permanent entries (https://github.com/brona/iproute2mac/pull/90)
+  - Updated `ip link` to report `state UP`/`DOWN`/`UNKNOWN`, `LOWER_UP`/`NO-CARRIER` flags, and `ip -s link` / `ip -s addr` statistics (`stats64`) from `netstat -ibdn` (https://github.com/brona/iproute2mac/pull/85, https://github.com/brona/iproute2mac/pull/86)
+  - Added `ip addr` `scope`, `to PREFIX` selector, `flush`, `change`, `replace`, and `add` options (`nodad`, `valid_lft`, `preferred_lft`, `scope`, `broadcast`) (https://github.com/brona/iproute2mac/pull/87, https://github.com/brona/iproute2mac/pull/88)
   - Added `ip route change`, `unreachable` / `prohibit` route types, `mtu`, `src`, `table main`, and `proto static` (https://github.com/brona/iproute2mac/pull/89)
-  - Added `ip addr flush`, `change`, `replace`, and `ip addr add` options (`nodad`, `valid_lft`, `preferred_lft`, `scope`, `broadcast`) (https://github.com/brona/iproute2mac/pull/88)
-  - Added address `scope` output and `to PREFIX` selector to `ip addr show` (https://github.com/brona/iproute2mac/pull/87)
-  - Added `ip -s link` / `ip -s addr` interface statistics (`stats64` in JSON) from `netstat -ibdn` (https://github.com/brona/iproute2mac/pull/86)
-  - Updated `ip link` to report `state UP`/`DOWN`/`UNKNOWN` and `LOWER_UP` / `NO-CARRIER` flags like iproute2 (https://github.com/brona/iproute2mac/pull/85)
+  - Aligned `ip route` display with iproute2: omitted `%iface` scope on IPv6 link-local gateways and `/32` / `/128` on host routes (https://github.com/brona/iproute2mac/pull/94, https://github.com/brona/iproute2mac/pull/95)
+  - Added `ip neigh add` / `del` / `change` / `replace` and improved `ip neigh flush` to preserve permanent entries (https://github.com/brona/iproute2mac/pull/90)
 
 </details>
 

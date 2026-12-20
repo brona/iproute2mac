@@ -143,7 +143,8 @@ netstat -anr | grep "$ip_dest" | grep "B"
 
 $ip_cmd -c ro show
 
-$ip_cmd ro sh | grep -E "^blackhole $ip_dest"
+ip_host=${ip_dest%/32}
+$ip_cmd ro sh | grep -E "^blackhole $ip_host$"
 
 $ip_cmd route delete blackhole $ip_dest
 ! netstat -anr | grep "$ip_dest"
@@ -152,7 +153,7 @@ $ip_cmd route delete blackhole $ip_dest
 
 $ip_cmd route add unreachable $ip_dest
 netstat -anr | grep "$ip_dest" | grep "R"
-$ip_cmd route show $ip_dest | grep -x "unreachable $ip_dest"
+$ip_cmd route show $ip_dest | grep -x "unreachable $ip_host"
 $ip_cmd route del unreachable $ip_dest
 ! netstat -anr | grep "$ip_dest"
 
@@ -593,11 +594,17 @@ $ss_cmd -x
 
 $ss_cmd -j -p | grep '"netid"'
 
+$ss_cmd -ltpn
+
+$ss_cmd -ltpn sport != :0
+
 $ss_cmd -nat
 
 $ss_cmd --unix
 
 ! $ss_cmd asdf
+
+! $ss_cmd -t src 192.0.2.1
 
 # tc
 
