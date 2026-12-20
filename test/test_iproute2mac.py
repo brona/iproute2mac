@@ -485,6 +485,24 @@ class TestIpModule(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("fe80::1 dev lo0 scope link", buf.getvalue())
 
+    def test_route_list_ipv6_link_local_gateway(self):
+        netstat_out = (
+            "Routing tables\n\nInternet6:\n"
+            "Destination        Gateway        Flags  Netif Expire\n"
+            "2001:db8::/64      fe80::2%en1    UG1c   en1\n"
+        )
+        fake_res = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=netstat_out, stderr=""
+        )
+        buf = io.StringIO()
+        with (
+            patch("ip.subprocess.run", return_value=fake_res),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_route_list([], 6, False, False, "none")
+        self.assertTrue(ok)
+        self.assertIn("2001:db8::/64 via fe80::2 dev en1", buf.getvalue())
+
     def test_addr_add_and_del_validate_args(self):
         self.assertFalse(ip.do_addr_add(["10.0.0.1", "peer"], -1))
         self.assertFalse(
