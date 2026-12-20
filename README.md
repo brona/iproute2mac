@@ -142,6 +142,7 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   * Show IPv6 sockets `ss -6`
   * Show socket statistics `ss -s`
   * Show all sockets (including listening) `ss -a`
+  * Show the processes of the sockets `ss -p` (root those of every user)
 * Traffic control (tc), with the dummynet of macOS
   * Delay and drop the packets sent on an interface `tc qdisc add dev en0 root handle 1: netem delay 100ms loss 1%`
   * Limit their rate `tc qdisc add dev en0 root tbf rate 1mbit burst 32kb latency 50ms`, or under a netem `tc qdisc add dev en0 parent 1: tbf rate 1mbit burst 32kb limit 64kb`

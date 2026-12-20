@@ -1609,6 +1609,43 @@ class TestSsModule(unittest.TestCase):
             [("tcp4", "8080"), ("udp4", "5353")],
         )
 
+    def test_ss_filter_on_ports(self):
+        sockets = ss.parse_netstat(NETSTAT_NA_FIXTURE, listening_only=True)
+        keep = ss.parse_filter(["sport", "=", ":5353"])
+        self.assertEqual([s["netid"] for s in sockets if keep(s)], ["udp4"])
+        keep = ss.parse_filter(
+            ["sport", "!=", ":5353", "and", "dport", "eq", "*"]
+        )
+        self.assertIsNone(keep)
+        keep = ss.parse_filter(["sport", "ne", ":5353"])
+        self.assertEqual(
+            [s["local_port"] for s in sockets if keep(s)], ["8080"]
+        )
+        self.assertIsNone(ss.parse_filter(["src", "192.0.2.1"]))
+
+    def test_ss_socket_fields_of_libproc(self):
+        self.assertEqual(ss.socket_port(0xC80E), 3784)
+        self.assertEqual(ss.socket_port(0), "*")
+        v4 = bytes(12) + bytes([192, 0, 2, 1])
+        self.assertEqual(ss.socket_address(v4, True), "192.0.2.1")
+        self.assertEqual(ss.socket_address(bytes(16), True), "*")
+        scoped = bytes.fromhex("fe800004000000000000000000000001")
+        self.assertEqual(ss.socket_address(scoped, False), "fe80::1")
+
+    def test_ss_processes(self):
+        sockets = ss.parse_netstat(NETSTAT_NA_FIXTURE, listening_only=True)
+        key = ss.socket_key(sockets[1])
+        self.assertEqual(key, ("udp4", "*", "5353", "*", "*"))
+        users = {key: [[("mDNSResponder", 42, 7)]]}
+        with patch.object(ss, "socket_users", return_value=users):
+            ss.add_users(sockets)
+        self.assertNotIn("users", sockets[0])
+        self.assertTrue(
+            ss.format_socket_line(sockets[1], None).endswith(
+                'users:(("mDNSResponder",pid=42,fd=7))'
+            )
+        )
+
     def test_ss_unimplemented_flags_exit_255(self):
         with (
             patch("sys.stderr", io.StringIO()),
