@@ -370,6 +370,14 @@ def do_route(argv, af, json_print, pretty_json, color, brief, oneline):
     return True
 
 
+def host_route_dst(dst):
+    """The destination of a route as iproute2 prints it: a host route has no
+    prefix length."""
+    if ":" in dst:
+        return dst[: -len("/128")] if dst.endswith("/128") else dst
+    return dst[: -len("/32")] if dst.endswith("/32") else dst
+
+
 def do_route_list(argv, af, json_print, pretty_json, color):
     # argv can have SELECTOR = [[exact] PREFIX]
     argc = len(argv)
@@ -413,6 +421,7 @@ def do_route_list(argv, af, json_print, pretty_json, color):
             gw = re.sub(r"%[^ /]+", "", gw)
         else:
             target = cidr_from_netstat_dst(target)
+        target = host_route_dst(target)
         if flags.find("B") != -1:
             routes.append({"type": "blackhole", "dst": target, "flags": []})
             continue
@@ -429,6 +438,7 @@ def do_route_list(argv, af, json_print, pretty_json, color):
             )
 
     if exact:
+        exact = host_route_dst(exact)
         routes = [route for route in routes if route.get("dst") == exact]
 
     aliases = ifname_aliases()

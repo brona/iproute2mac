@@ -485,6 +485,27 @@ class TestIpModule(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("fe80::1 dev lo0 scope link", buf.getvalue())
 
+    def test_route_list_host_routes_without_prefix_length(self):
+        netstat_out = (
+            "Routing tables\n\nInternet:\n"
+            "Destination        Gateway        Flags  Netif Expire\n"
+            "1.1.1.1            10.0.23.2      UGHS   en0\n"
+            "10.0.23/24         link#2         UC     en0\n"
+        )
+        fake_res = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=netstat_out, stderr=""
+        )
+        buf = io.StringIO()
+        with (
+            patch("ip.subprocess.run", return_value=fake_res),
+            patch("sys.stdout", buf),
+        ):
+            ok = ip.do_route_list(["1.1.1.1/32"], 4, False, False, "none")
+        self.assertTrue(ok)
+        self.assertEqual(buf.getvalue(), "1.1.1.1 via 10.0.23.2 dev en0\n")
+        self.assertEqual(ip.host_route_dst("2001:db8::1/128"), "2001:db8::1")
+        self.assertEqual(ip.host_route_dst("ff01:2::/32"), "ff01:2::/32")
+
     def test_route_list_ipv6_link_local_gateway(self):
         netstat_out = (
             "Routing tables\n\nInternet6:\n"
