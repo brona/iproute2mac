@@ -575,8 +575,8 @@ def main(argv):
     if args.summary:
         return do_summary()
 
-    # Run netstat with appropriate options
-    cmd = [NETSTAT, "-na"]
+    # Run netstat with appropriate options, "-l" prints full IPv6 addresses
+    cmd = [NETSTAT, "-nal"]
 
     # Execute command
     try:

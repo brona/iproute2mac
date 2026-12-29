@@ -58,6 +58,23 @@ Address          Type   Recv-Q Send-Q            Inode             Conn         
 12f94f4cef6131da stream      0      0                0 9988ddb9edff6c80                0                0
 """
 
+# netstat cuts IPv6 addresses after 16 characters, unless "-l" is given
+NETSTAT_NA_INET6_FIXTURE = """\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address                                 Foreign Address                               (state)
+tcp6       0      0  2001:db8:1234:56.40001 2001:db8:1234:56.49163 ESTABLISHED
+tcp6       0      0  2001:db8:1234:56.40001 *.*                    LISTEN
+udp6       0      0  2001:db8:1234:56.40003 *.*
+"""
+
+NETSTAT_NAL_INET6_FIXTURE = """\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp6       0      0  2001:db8:1234:5678:9abc:def0:1234:5678.40001  2001:db8:1234:5678:9abc:def0:1234:9999.49163  ESTABLISHED
+tcp6       0      0  2001:db8:1234:5678:9abc:def0:1234:5678.40001  *.*                                           LISTEN
+udp6       0      0  2001:db8:1234:5678:9abc:def0:1234:5678.40003  *.*
+"""
+
 IFCONFIG_NO_CARRIER_FIXTURE = """\
 en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500 index 7
 \tether 00:11:22:33:44:66
@@ -1730,6 +1747,28 @@ class TestSsModule(unittest.TestCase):
         self.assertEqual(
             [(s["netid"], s["local_port"]) for s in listening],
             [("tcp4", "8080"), ("udp4", "5353")],
+        )
+
+    def test_ss_prints_full_ipv6_addresses(self):
+        def netstat(cmd, **kwargs):
+            if any("l" in arg for arg in cmd[1:]):
+                return completed(stdout=NETSTAT_NAL_INET6_FIXTURE)
+            return completed(stdout=NETSTAT_NA_INET6_FIXTURE)
+
+        local = "2001:db8:1234:5678:9abc:def0:1234:5678"
+        peer = "2001:db8:1234:5678:9abc:def0:1234:9999"
+        with (
+            patch.object(ss.subprocess, "run", side_effect=netstat),
+            patch("sys.stdout", io.StringIO()) as out,
+        ):
+            self.assertTrue(ss.main(["-n", "-a", "-H"]))
+        self.assertEqual(
+            [line.split("\t")[4:] for line in out.getvalue().splitlines()],
+            [
+                [local + ":40001", peer + ":49163"],
+                [local + ":40001", "*:*"],
+                [local + ":40003", "*:*"],
+            ],
         )
 
     def test_ss_filter_on_ports(self):

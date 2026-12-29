@@ -637,6 +637,14 @@ $ss_cmd -4
 
 $ss_cmd -6
 
+# IPv6 addresses are printed in full
+$ss_cmd -6 -t -a -j | python3 -c '
+import ipaddress, json, sys
+for s in json.load(sys.stdin):
+    for addr in (s["local_addr"], s["peer_addr"]):
+        assert addr == "*" or ipaddress.ip_address(addr.split("%")[0]), addr
+'
+
 $ss_cmd -t
 
 $ss_cmd -u
