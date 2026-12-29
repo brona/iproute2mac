@@ -165,7 +165,8 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   - Added `ip addr` `scope`, `to PREFIX` selector, `flush`, `change`, `replace`, and `add` options (`nodad`, `valid_lft`, `preferred_lft`, `scope`, `broadcast`) (https://github.com/brona/iproute2mac/pull/87, https://github.com/brona/iproute2mac/pull/88)
   - Added `ip route change`, `unreachable` / `prohibit` route types, `mtu`, `src`, `table main`, and `proto static` (https://github.com/brona/iproute2mac/pull/89)
   - Aligned `ip route` display with iproute2: omitted `%iface` scope on IPv6 link-local gateways and `/32` / `/128` on host routes (https://github.com/brona/iproute2mac/pull/94, https://github.com/brona/iproute2mac/pull/95)
-  - Added `ip neigh add` / `del` / `change` / `replace` and improved `ip neigh flush` to preserve permanent entries (https://github.com/brona/iproute2mac/pull/90)
+  - Added `ip neigh add` / `del` / `change` / `replace` and improved `ip neigh flush` to preserve permanent entries, including macOS hidden-MAC (`02:00:00:00:00:00`) and `ndp(8)` permanent-entry handling (https://github.com/brona/iproute2mac/pull/90, https://github.com/brona/iproute2mac/pull/98)
+  - Added automatic cleanup of test interfaces, addresses, and routes to `test/commands.sh` (https://github.com/brona/iproute2mac/pull/99)
 
 </details>
 

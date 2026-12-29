@@ -40,10 +40,14 @@ cleanup() (
 	for i in 1 2 3; do
 		sudo route -n delete $ip_dest >/dev/null 2>&1
 	done
+	if [ -n "${IPROUTE2MAC_RUNDIR:-}" ] && [ -d "$IPROUTE2MAC_RUNDIR" ]; then
+		sudo rm -rf "$IPROUTE2MAC_RUNDIR"
+	fi
 	rm -f /tmp/iproute2mac-test.err
 )
 
 cleanup
+export IPROUTE2MAC_RUNDIR=$(mktemp -d /tmp/iproute2mac-test.XXXXXX)
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 

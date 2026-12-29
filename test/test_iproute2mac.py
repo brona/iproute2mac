@@ -1105,6 +1105,41 @@ class TestIpNeigh(unittest.TestCase):
                 ip.do_neigh_modify("add", argv + ["dev", "feth0"], -1)
             )
 
+    def test_add_ipv6_retries_when_first_ndp_is_incomplete(self):
+        expired = NDP_AN_FIXTURE + (
+            "2001:db8:231::5                 2:0:0:0:0:5       feth0 "
+            "expired   N\n"
+        )
+        permanent = NDP_AN_FIXTURE + (
+            "2001:db8:231::5                 2:0:0:0:0:5       feth0 "
+            "permanent R\n"
+        )
+        self.ndp = NDP_AN_FIXTURE
+        calls = []
+
+        def fake_exec(cmd, check=True):
+            calls.append(cmd[1:])
+            if cmd[2] == "-s":
+                self.ndp = permanent if len(calls) > 1 else expired
+            return True
+
+        argv = ["2001:db8:231::5", "lladdr", "02:00:00:00:00:05"]
+        with (
+            patch("ip.subprocess.run", side_effect=self.fake_run),
+            patch("ip.execute_cmd", side_effect=fake_exec),
+        ):
+            self.assertTrue(
+                ip.do_neigh_modify("add", argv + ["dev", "feth0"], -1)
+            )
+        self.assertEqual(
+            calls,
+            [
+                [iproute2mac.NDP, "-s", "2001:db8:231::5", "02:00:00:00:00:05"],
+                [iproute2mac.NDP, "-d", "2001:db8:231::5"],
+                [iproute2mac.NDP, "-s", "2001:db8:231::5", "02:00:00:00:00:05"],
+            ],
+        )
+
     def test_add_ipv6_deletes_the_empty_clone(self):
         empty = NDP_AN_FIXTURE + (
             "fe80::5%feth0                   (incomplete)      feth0 "
