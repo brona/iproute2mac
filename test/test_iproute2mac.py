@@ -558,6 +558,33 @@ class TestIpModule(unittest.TestCase):
             ]
         )
 
+    def test_neigh_show_warns_once_on_hidden_mac(self):
+        hidden_arp = (
+            "? (192.0.2.1) at 2:0:0:0:0:0 on en0 ifscope [ethernet]\n"
+            "? (192.0.2.2) at 2:0:0:0:0:0 on en0 ifscope [ethernet]\n"
+        )
+        for quiet, euid, expect_warn in [
+            (False, 501, True),
+            (True, 501, False),
+            (False, 0, False),
+        ]:
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                patch("ip.QUIET", quiet),
+                patch("ip.os.geteuid", return_value=euid),
+                patch(
+                    "ip.subprocess.run",
+                    return_value=completed(stdout=hidden_arp),
+                ),
+                patch("sys.stdout", out),
+                patch("sys.stderr", err),
+            ):
+                self.assertTrue(ip.do_neigh_show([], 4, False, False, "none"))
+            if expect_warn:
+                self.assertEqual(err.getvalue().count("02:00:00:00:00:00"), 1)
+            else:
+                self.assertEqual(err.getvalue(), "")
+
     def test_neigh_show_handles_subprocess_error(self):
         fake_res = subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="ndp failed"

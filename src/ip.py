@@ -86,6 +86,18 @@ def link_stats_lines(stats):
     return lines
 
 
+# macOS tricks to hide MAC addresses
+HIDDEN_MAC = "02:00:00:00:00:00"
+
+
+def warn_hidden_mac(macs):
+    if not QUIET and os.geteuid() != 0 and HIDDEN_MAC in macs:
+        perror(
+            "iproute2mac: macOS is hiding MAC addresses (%s); "
+            "run with sudo to see them." % HIDDEN_MAC
+        )
+
+
 def link_addr_show(
     argv, af, json_print, pretty_json, color, address, brief, oneline
 ):
@@ -159,6 +171,8 @@ def link_addr_show(
             ifname = l["altnames"][0] if "altnames" in l else l["ifname"]
             if ifname in stats:
                 l["stats64"] = stats[ifname]
+
+    warn_hidden_mac(l.get("address") for l in links)
 
     if json_print:
         return json_dump(links, pretty_json)
@@ -1052,7 +1066,9 @@ def do_link_set(argv, af):
                 if not execute_cmd(ifconfig_dev_cmd + ["mtu", str(mtu)]):
                     return False
             else:
-                perror('Option "{}" is unknown, try "ip link help".'.format(arg))
+                perror(
+                    'Option "{}" is unknown, try "ip link help".'.format(arg)
+                )
                 return False
     except StopIteration:
         perror("Missing argument value.")
@@ -1351,10 +1367,6 @@ def do_neigh(argv, af, json_print, pretty_json, color, brief, oneline):
         return False
 
 
-# macOS tricks to hide MAC addresses
-HIDDEN_MAC = "02:00:00:00:00:00"
-
-
 def mac_linux(mac):
     """A MAC address as iproute2 prints it: 2:0:0:0:2:a -> 02:00:00:00:02:0a"""
     try:
@@ -1498,6 +1510,8 @@ def do_neigh_show(argv, af, json_print, pretty_json, color):
     for nb in neighs:
         nb.pop("_name")
         nb["dev"] = aliases.get(nb["dev"], nb["dev"])
+
+    warn_hidden_mac(nb.get("lladdr") for nb in neighs)
 
     if json_print:
         return json_dump(neighs, pretty_json)
