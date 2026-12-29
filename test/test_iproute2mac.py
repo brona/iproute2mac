@@ -1084,6 +1084,27 @@ class TestIpNeigh(unittest.TestCase):
             -1,
         )
 
+    def test_add_ipv6_hidden_lladdr(self):
+        # macOS may use 02:00:00:00:00:00 to some processes, hidden MAC
+        added = NDP_AN_FIXTURE + (
+            "2001:db8:231::5                 2:0:0:0:0:0       feth0 "
+            "permanent R\n"
+        )
+        self.ndp = NDP_AN_FIXTURE
+
+        def fake_exec(cmd, check=True):
+            self.ndp = added
+            return True
+
+        argv = ["2001:db8:231::5", "lladdr", "02:00:00:00:00:05"]
+        with (
+            patch("ip.subprocess.run", side_effect=self.fake_run),
+            patch("ip.execute_cmd", side_effect=fake_exec),
+        ):
+            self.assertTrue(
+                ip.do_neigh_modify("add", argv + ["dev", "feth0"], -1)
+            )
+
     def test_add_ipv6_deletes_the_empty_clone(self):
         empty = NDP_AN_FIXTURE + (
             "fe80::5%feth0                   (incomplete)      feth0 "

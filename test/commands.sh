@@ -515,24 +515,31 @@ $ip_cmd addr add 192.0.2.231/24 dev $kdevA
 $ip_cmd -6 addr add 2001:db8:231::1/64 dev $kdevA
 
 $ip_cmd neigh add 192.0.2.232 lladdr 02:00:00:00:02:32 dev $kdevA
-$ip_cmd neigh show dev $kdevA | grep -x "192.0.2.232 dev $kdevA lladdr 02:00:00:00:02:32 PERMANENT"
+hidden=
+if $ip_cmd neigh show 192.0.2.232 | grep -q 'lladdr 02:00:00:00:00:00 '; then
+	hidden=1
+fi
+mac() {
+	if [ -n "$hidden" ]; then echo 02:00:00:00:00:00; else echo "$1"; fi
+}
+$ip_cmd neigh show dev $kdevA | grep -x "192.0.2.232 dev $kdevA lladdr $(mac 02:00:00:00:02:32) PERMANENT"
 ! $ip_cmd neigh add 192.0.2.232 lladdr 02:00:00:00:02:33 dev $kdevA
 $ip_cmd neigh replace 192.0.2.232 lladdr 02:00:00:00:02:33 dev $kdevA
-$ip_cmd neigh show 192.0.2.232 | grep 'lladdr 02:00:00:00:02:33 PERMANENT'
+$ip_cmd neigh show 192.0.2.232 | grep "lladdr $(mac 02:00:00:00:02:33) PERMANENT"
 $ip_cmd neigh change 192.0.2.232 lladdr 02:00:00:00:02:32 dev $kdevA nud reachable
-$ip_cmd neigh show 192.0.2.232 | grep 'lladdr 02:00:00:00:02:32 REACHABLE'
+$ip_cmd neigh show 192.0.2.232 | grep "lladdr $(mac 02:00:00:00:02:32) REACHABLE"
 $ip_cmd neigh del 192.0.2.232 dev $kdevA
 ! $ip_cmd neigh show dev $kdevA | grep 192.0.2.232
 ! $ip_cmd neigh del 192.0.2.232 dev $kdevA
 ! $ip_cmd neigh change 192.0.2.232 lladdr 02:00:00:00:02:32 dev $kdevA
 
 $ip_cmd -6 neigh add 2001:db8:231::2 lladdr 02:00:00:00:02:34 dev $kdevA
-$ip_cmd -6 neigh show dev $kdevA | grep -x "2001:db8:231::2 dev $kdevA lladdr 02:00:00:00:02:34 PERMANENT"
-test "$($ip_cmd -6 neigh show 2001:db8:231::2)" = "2001:db8:231::2 dev $kdevA lladdr 02:00:00:00:02:34 PERMANENT"
+$ip_cmd -6 neigh show dev $kdevA | grep -x "2001:db8:231::2 dev $kdevA lladdr $(mac 02:00:00:00:02:34) PERMANENT"
+test "$($ip_cmd -6 neigh show 2001:db8:231::2)" = "2001:db8:231::2 dev $kdevA lladdr $(mac 02:00:00:00:02:34) PERMANENT"
 $ip_cmd neigh replace 2001:db8:231::2 lladdr 02:00:00:00:02:35 dev $kdevA
-test "$($ip_cmd -6 neigh show 2001:db8:231::2)" = "2001:db8:231::2 dev $kdevA lladdr 02:00:00:00:02:35 PERMANENT"
+test "$($ip_cmd -6 neigh show 2001:db8:231::2)" = "2001:db8:231::2 dev $kdevA lladdr $(mac 02:00:00:00:02:35) PERMANENT"
 $ip_cmd neigh add fe80::2 lladdr 02:00:00:00:02:36 dev $kdevA
-$ip_cmd -6 neigh show dev $kdevA | grep -x "fe80::2 dev $kdevA lladdr 02:00:00:00:02:36 PERMANENT"
+$ip_cmd -6 neigh show dev $kdevA | grep -x "fe80::2 dev $kdevA lladdr $(mac 02:00:00:00:02:36) PERMANENT"
 $ip_cmd neigh del 2001:db8:231::2 dev $kdevA
 $ip_cmd neigh del fe80::2 dev $kdevA
 ! $ip_cmd -6 neigh show dev $kdevA | grep -E '^(2001:db8:231::2|fe80::2) '

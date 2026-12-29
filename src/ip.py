@@ -1351,6 +1351,10 @@ def do_neigh(argv, af, json_print, pretty_json, color, brief, oneline):
         return False
 
 
+# macOS tricks to hidde MAC addresses
+HIDDEN_MAC = "02:00:00:00:00:00"
+
+
 def mac_linux(mac):
     """A MAC address as iproute2 prints it: 2:0:0:0:2:a -> 02:00:00:00:02:0a"""
     try:
@@ -1641,7 +1645,8 @@ def do_neigh_modify(cmd, argv, af):
     if [nb for nb in added if "lladdr" not in nb]:
         execute_cmd([SUDO, NDP, "-d", name])
         added = neigh_list(6, dev, prefix) or []
-    if not [nb for nb in added if nb.get("lladdr") == mac_linux(lladdr)]:
+    wanted = (mac_linux(lladdr), HIDDEN_MAC)
+    if not [nb for nb in added if nb.get("lladdr") in wanted]:
         perror("iproute2mac: ndp(8) did not add the neighbour.")
         exit(2)
     return True
