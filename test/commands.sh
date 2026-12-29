@@ -11,6 +11,52 @@ ip_prefix=192.0.2
 ip_dest=$ip_prefix.99/32
 ip_via=$ip_prefix.98
 
+# placeholders for cleanup()
+feths=/tmp/iproute2mac-test.feths
+
+feth_create() {
+	dev=$(sudo ifconfig feth create) || return 1
+	echo "$dev" >>"$feths"
+	echo "$dev"
+}
+
+cleanup() (
+	{ set +ex; } 2>/dev/null
+	for link in $($ip_cmd -br link show | awk '/^ipr2m/ {print $1}'); do
+		$tc_cmd qdisc del dev "$link" root >/dev/null 2>&1
+		$ip_cmd link del "$link" >/dev/null 2>&1
+	done
+	if [ -f "$feths" ]; then
+		for dev in $(cat "$feths"); do
+			if ifconfig "$dev" >/dev/null 2>&1; then
+				sudo ifconfig "$dev" destroy
+			fi
+		done
+		rm -f "$feths"
+	fi
+	$ip_cmd -4 addr flush dev lo0 to $ip_prefix.0/24 >/dev/null 2>&1
+	$ip_cmd -6 addr flush dev lo0 scope global to 2001:db8:ffff::/64 \
+		>/dev/null 2>&1
+	for i in 1 2 3; do
+		sudo route -n delete $ip_dest >/dev/null 2>&1
+	done
+	rm -f /tmp/iproute2mac-test.err
+)
+
+cleanup
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+# what remains is not from this test: stop instead of changing it
+if netstat -rn -f inet | grep "^$ip_prefix[ ./]"; then
+	echo "$0: $ip_prefix.0/24 is in use, see the routes above" >&2
+	exit 1
+fi
+if $ip_cmd -br link show | grep '^ipr2m'; then
+	echo "$0: links named ipr2m* remain, see above" >&2
+	exit 1
+fi
+
 # basics
 
 $ip_cmd -V
@@ -282,7 +328,7 @@ $ip_cmd addr show dev lo0 | grep 'inet 127.0.0.1/8'
 
 ## add, change, replace
 
-kdev=$(sudo ifconfig feth create)
+kdev=$(feth_create)
 sudo ifconfig $kdev up
 # a host address without a prefix length, like iproute2
 $ip_cmd addr add 192.0.2.241 dev $kdev
@@ -506,8 +552,8 @@ $ip_cmd -j -p neigh show dev lo0 | grep '"dev": "lo0"'
 
 ## add, replace, change, del, flush
 
-kdevA=$(sudo ifconfig feth create)
-kdevB=$(sudo ifconfig feth create)
+kdevA=$(feth_create)
+kdevB=$(feth_create)
 sudo ifconfig $kdevA peer $kdevB
 sudo ifconfig $kdevA up
 sudo ifconfig $kdevB up
