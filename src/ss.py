@@ -56,8 +56,13 @@ def parse_netstat(
     # Split by lines and skip header
     lines = res.strip().split("\n")
 
+    is_inet = False
     for line in lines:
-        if not line or line.startswith(("Active", "Proto", "Address")):
+        if line.startswith(("Active", "Registered")):
+            # netstat lists kernel events, kernel control modules etc. as well
+            is_inet = "Internet connections" in line
+            continue
+        if not line or line.startswith(("Proto", "Address")):
             continue
 
         parts = line.split()
@@ -107,7 +112,8 @@ def parse_netstat(
             )
             continue
 
-        if only_unix:
+        # The flows of a multipath connection (tcp4/01) are listed as tcp4 too
+        if only_unix or not is_inet or "/" in parts[0]:
             continue
 
         proto = parts[0].lower()
