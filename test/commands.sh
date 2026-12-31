@@ -349,7 +349,7 @@ ifconfig $kdev | grep '2001:db8:241::1 '
 ! ifconfig $kdev | grep '2001:db8:241::1 .*tentative'
 test "$(sysctl -n net.inet6.ip6.dad_count)" = "$dad_count"
 $ip_cmd -6 addr change 2001:db8:241::1/64 dev $kdev preferred_lft 0 valid_lft 3600
-ifconfig -L $kdev | grep -E '2001:db8:241::1 .*pltime 0 vltime 3600'
+ifconfig -L $kdev | grep -E '2001:db8:241::1 .*pltime 0 vltime (3600|359[0-9])'
 
 ! $ip_cmd addr add 192.0.2.244/32 dev $kdev scope link
 ! $ip_cmd addr add 192.0.2.244/32 dev $kdev noprefixroute
@@ -613,7 +613,7 @@ sudo ifconfig $kdevB destroy
 
 ! $bridge_cmd help
 
-! $bridge_cmd link help 2>&1 >/dev/null | grep "Usage: bridge link"
+$bridge_cmd link help 2>&1 >/dev/null | grep "Usage: bridge link"
 
 $bridge_cmd link
 
@@ -699,7 +699,8 @@ $tc_cmd qdisc show dev ipr2mdummy2 | grep -x 'qdisc netem 1: root delay 20ms'
 $tc_cmd qdisc show dev ipr2mdummy2 | grep 'qdisc tbf 2: parent 1:'
 $tc_cmd qdisc change dev ipr2mdummy2 parent 1: handle 2: tbf rate 1mbit burst 10kb latency 50ms
 $tc_cmd qdisc show dev ipr2mdummy2 | grep -x 'qdisc tbf 2: parent 1: rate 1Mbit burst 10240b lat 50ms'
-! $tc_cmd qdisc change dev ipr2mdummy2 root netem loss 100%
+$tc_cmd qdisc change dev ipr2mdummy2 root netem loss 100%
+$tc_cmd qdisc show dev ipr2mdummy2 | grep -x 'qdisc netem 1: root loss 100%'
 ! $tc_cmd qdisc replace dev ipr2mdummy2 parent 1: netem delay 30ms
 $tc_cmd qdisc replace dev ipr2mdummy2 root tbf rate 1mbit burst 10kb limit 10kb
 test "$($tc_cmd qdisc show dev ipr2mdummy2)" = "qdisc tbf 1: root rate 1Mbit burst 10240b limit 10240b"
