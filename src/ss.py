@@ -113,11 +113,11 @@ def parse_netstat(
         proto = parts[0].lower()
 
         # Filter by protocol type
-        if only_tcp and not proto.startswith("tcp"):
-            continue
-        if only_udp and not proto.startswith("udp"):
-            continue
-        if only_raw and not "raw" in proto:
+        if (only_tcp or only_udp or only_raw) and not (
+            (only_tcp and proto.startswith("tcp"))
+            or (only_udp and proto.startswith("udp"))
+            or (only_raw and "raw" in proto)
+        ):
             continue
 
         # Filter by IP version

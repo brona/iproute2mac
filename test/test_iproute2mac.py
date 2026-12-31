@@ -1771,6 +1771,16 @@ class TestSsModule(unittest.TestCase):
             ],
         )
 
+    def test_parse_netstat_several_protocols(self):
+        def netids(**kwargs):
+            res = ss.parse_netstat(NETSTAT_NA_FIXTURE, show_all=True, **kwargs)
+            return [s["netid"] for s in res]
+
+        tcp = netids(only_tcp=True)
+        udp = netids(only_udp=True)
+        self.assertTrue(tcp and udp)
+        self.assertCountEqual(netids(only_tcp=True, only_udp=True), tcp + udp)
+
     def test_ss_filter_on_ports(self):
         sockets = ss.parse_netstat(NETSTAT_NA_FIXTURE, listening_only=True)
         keep = ss.parse_filter(["sport", "=", ":5353"])
