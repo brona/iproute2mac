@@ -664,6 +664,8 @@ $ss_cmd -s
 
 $ss_cmd -x
 
+$ss_cmd -t -x | grep '^u_'
+
 $ss_cmd -j -p | grep '"netid"'
 
 $ss_cmd -ltpn
