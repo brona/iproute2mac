@@ -127,6 +127,7 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   * Show listening sockets `ss -l`
   * Show TCP sockets `ss -t`
   * Show UDP sockets `ss -u`
+  * Show listening TCP and UDP sockets with their processes `ss -tulpn`
   * Show IPv4 sockets `ss -4`
   * Show IPv6 sockets `ss -6`
   * Show socket statistics `ss -s`

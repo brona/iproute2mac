@@ -656,6 +656,8 @@ $ss_cmd -t
 
 $ss_cmd -u
 
+$ss_cmd -tulpn | grep '^udp'
+
 $ss_cmd -l
 
 $ss_cmd -a
