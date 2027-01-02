@@ -52,6 +52,7 @@ def parse_netstat(
         list: List of socket dictionaries
     """
     sockets = []
+    inet_filter = only_tcp or only_udp or only_raw or ipv4_only or ipv6_only
 
     # Split by lines and skip header
     lines = res.strip().split("\n")
@@ -75,9 +76,7 @@ def parse_netstat(
             "seqpacket",
         )
         if is_unix:
-            if only_tcp or only_udp or only_raw or ipv4_only or ipv6_only:
-                continue
-            if not only_unix and not show_all:
+            if not only_unix and (inet_filter or not show_all):
                 continue
 
             unix_types = {
@@ -113,7 +112,7 @@ def parse_netstat(
             continue
 
         # The flows of a multipath connection (tcp4/01) are listed as tcp4 too
-        if only_unix or not is_inet or "/" in parts[0]:
+        if (only_unix and not inet_filter) or not is_inet or "/" in parts[0]:
             continue
 
         proto = parts[0].lower()

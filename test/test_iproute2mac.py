@@ -1772,6 +1772,18 @@ class TestSsModule(unittest.TestCase):
         self.assertEqual(unix_only[0]["netid"], "u_str")
         self.assertEqual(unix_only[0]["local_addr"], "/var/run/mDNSResponder")
 
+    def test_parse_netstat_unix_with_other_sockets(self):
+        def netids(**kwargs):
+            res = ss.parse_netstat(
+                NETSTAT_NA_FIXTURE, only_unix=True, show_all=True, **kwargs
+            )
+            return [s["netid"] for s in res]
+
+        unix = ["u_str", "u_str"]
+        self.assertEqual(netids(only_tcp=True), ["tcp4", "tcp4"] + unix)
+        self.assertEqual(netids(only_udp=True), ["udp4", "udp6"] + unix)
+        self.assertEqual(netids(ipv6_only=True), ["udp6"] + unix)
+
     def test_parse_netstat_default_skips_unix_and_headers(self):
         default_socks = ss.parse_netstat(NETSTAT_NA_FIXTURE)
         netids = [s["netid"] for s in default_socks]
