@@ -645,6 +645,13 @@ for s in json.load(sys.stdin):
         assert addr == "*" or ipaddress.ip_address(addr.split("%")[0]), addr
 '
 
+# no kernel control modules, kernel events and the like
+$ss_cmd -a -j | python3 -c '
+import json, sys
+for s in json.load(sys.stdin):
+    assert s["netid"] not in ("id", "kevt", "kctl", "vsock"), s
+'
+
 $ss_cmd -t
 
 $ss_cmd -u

@@ -75,6 +75,42 @@ tcp6       0      0  2001:db8:1234:5678:9abc:def0:1234:5678.40001  *.*          
 udp6       0      0  2001:db8:1234:5678:9abc:def0:1234:5678.40003  *.*
 """
 
+# "netstat -nal" ends with the tables of the kernel
+NETSTAT_NAL_KERNEL_FIXTURE = """\
+Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address                                 Foreign Address                               (state)
+tcp4       0      0  192.0.2.12.49166                              198.51.100.27.443                             ESTABLISHED
+udp46      0      0  *.57489                                       *.*
+icm4       0      0  *.*                                           *.*
+Active Multipath Internet connections
+Proto/ID  Flags      Local Address          Foreign Address        (state)
+mptcp/00  00000006/00000002                                        ESTABLISHED
+      [tok(0) snd(0xb45e85f5ba761c12) rcv(0) aid(2)]
+ tcp4/01  00042108   192.0.2.12.49166                              198.51.100.27.443                             ESTABLISHED
+      [relseq(0001), err(0)]
+icm6       0      0  *.*                                           *.*
+Active LOCAL (UNIX) domain sockets
+Address          Type   Recv-Q Send-Q            Inode             Conn             Refs          Nextref Addr
+bb7d21b9d4f48f35 stream      0      0 9fcdb0dfcd610a75                0                0                0 /tmp/st.sock
+Registered kernel control modules
+id       flags    pcbcount rcvbuf   sndbuf   name
+       4        9        0   524288   524288 com.apple.content-filter
+       6       21        0    65536    65536 com.apple.net.ipsec_control
+       a        1        0    65536    65536 com.apple.net.rvi_control
+Active kernel event sockets
+Proto Recv-Q Send-Q vendor  class  subcl
+kevt       0      0      1      1      9
+Active kernel control sockets
+Proto Recv-Q Send-Q   unit     id name
+kctl       0      0      1      2 com.apple.flow-divert
+Active routing sockets
+Proto  Recv-Q Send-Q Local Address                            Foreign Address
+unspec   4824      0
+Active VSock sockets
+Proto  Type   Recv-Q Send-Q Local Address      Foreign Address    State
+vsock  stream      0      0 3:1026             2:496893958        ESTABLISHED
+"""
+
 IFCONFIG_NO_CARRIER_FIXTURE = """\
 en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500 index 7
 \tether 00:11:22:33:44:66
@@ -1748,6 +1784,20 @@ class TestSsModule(unittest.TestCase):
             [(s["netid"], s["local_port"]) for s in listening],
             [("tcp4", "8080"), ("udp4", "5353")],
         )
+
+    def test_parse_netstat_skips_kernel_tables(self):
+        def netids(**kwargs):
+            return [
+                s["netid"]
+                for s in ss.parse_netstat(NETSTAT_NAL_KERNEL_FIXTURE, **kwargs)
+            ]
+
+        self.assertEqual(netids(), ["tcp4", "udp46", "icm4", "icm6"])
+        self.assertEqual(
+            netids(show_all=True), ["tcp4", "udp46", "icm4", "icm6", "u_str"]
+        )
+        self.assertEqual(netids(ipv4_only=True), ["tcp4", "udp46", "icm4"])
+        self.assertEqual(netids(ipv6_only=True), ["udp46", "icm6"])
 
     def test_ss_prints_full_ipv6_addresses(self):
         def netstat(cmd, **kwargs):
