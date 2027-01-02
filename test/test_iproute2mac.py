@@ -1902,6 +1902,59 @@ class TestSsModule(unittest.TestCase):
                 f"Expected current process pid/fd for port {port}, got {owners}",
             )
 
+    def test_ss_warns_when_internet_connections_missing(self):
+        hidden_out = (
+            "Active LOCAL (UNIX) domain sockets\n"
+            "Address Type Recv-Q Send-Q Inode Conn Refs Nextref Addr\n"
+        )
+        res = subprocess.CompletedProcess(
+            ["netstat", "-nal"], 0, stdout=hidden_out, stderr=""
+        )
+
+        # Non-root without Internet connections header emits warning
+        with (
+            patch.object(ss, "QUIET", False),
+            patch.object(ss.os, "geteuid", return_value=501),
+            patch.object(ss.subprocess, "run", return_value=res),
+            patch("sys.stdout", io.StringIO()),
+            patch("sys.stderr", io.StringIO()) as err,
+        ):
+            self.assertTrue(ss.main(["-tulpn"]))
+        self.assertIn("hiding Internet sockets", err.getvalue())
+
+        # Suppressed when QUIET is enabled
+        with (
+            patch.object(ss, "QUIET", True),
+            patch.object(ss.os, "geteuid", return_value=501),
+            patch.object(ss.subprocess, "run", return_value=res),
+            patch("sys.stdout", io.StringIO()),
+            patch("sys.stderr", io.StringIO()) as err,
+        ):
+            self.assertTrue(ss.main(["-tulpn"]))
+        self.assertEqual(err.getvalue(), "")
+
+        # Suppressed when running as root
+        with (
+            patch.object(ss, "QUIET", False),
+            patch.object(ss.os, "geteuid", return_value=0),
+            patch.object(ss.subprocess, "run", return_value=res),
+            patch("sys.stdout", io.StringIO()),
+            patch("sys.stderr", io.StringIO()) as err,
+        ):
+            self.assertTrue(ss.main(["-tulpn"]))
+        self.assertEqual(err.getvalue(), "")
+
+        # Suppressed when only Unix sockets are requested
+        with (
+            patch.object(ss, "QUIET", False),
+            patch.object(ss.os, "geteuid", return_value=501),
+            patch.object(ss.subprocess, "run", return_value=res),
+            patch("sys.stdout", io.StringIO()),
+            patch("sys.stderr", io.StringIO()) as err,
+        ):
+            self.assertTrue(ss.main(["-x"]))
+        self.assertEqual(err.getvalue(), "")
+
     def test_ss_unimplemented_flags_exit_255(self):
         with (
             patch("sys.stderr", io.StringIO()),

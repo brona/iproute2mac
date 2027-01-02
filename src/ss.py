@@ -21,6 +21,20 @@ import sys
 from iproute2mac import *
 
 
+def warn_hidden_inet(netstat_out, inet_requested=True):
+    """Warn when macOS omits Internet sockets from netstat without sudo."""
+    if (
+        not QUIET
+        and inet_requested
+        and os.geteuid() != 0
+        and "Active Internet connections" not in netstat_out
+    ):
+        perror(
+            "iproute2mac: macOS is hiding Internet sockets from netstat; "
+            "run with sudo to see them."
+        )
+
+
 def parse_netstat(
     res,
     listening_only=False,
@@ -597,6 +611,16 @@ def main(argv):
     except Exception as e:
         perror(str(e))
         return False
+
+    inet_requested = (
+        not args.unix
+        or args.tcp
+        or args.udp
+        or args.raw
+        or args.ipv4
+        or args.ipv6
+    )
+    warn_hidden_inet(netstat_out, inet_requested=inet_requested)
 
     # Parse socket info
     sockets = parse_netstat(

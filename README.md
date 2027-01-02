@@ -171,6 +171,10 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
   - Added a `stderr` warning on `ip link` / `ip addr` / `ip neigh` when macOS hides MAC addresses (`02:00:00:00:00:00`) without `sudo` (suppressed by `IPROUTE2MAC_QUIET=1`)
   - Added automatic cleanup of test interfaces, addresses, and routes (and isolated `IPROUTE2MAC_RUNDIR`) to `test/commands.sh` (https://github.com/brona/iproute2mac/pull/99)
   - Fixed `ss` to display full IPv6 addresses (https://github.com/brona/iproute2mac/pull/100, thanks [@Claniel](https://github.com/Claniel))
+  - Fixed `ss` to show only Internet and Unix sockets, skipping kernel tables (`kctl`, `kevt`, routing, `vsock`) and multipath flow rows (https://github.com/brona/iproute2mac/pull/101, thanks [@Claniel](https://github.com/Claniel))
+  - Fixed `test/commands.sh` so negated (`!`) checks actually fail under `set -e`, and fixed three previously masked checks (https://github.com/brona/iproute2mac/pull/102, thanks [@vjardin](https://github.com/vjardin))
+  - Fixed `ss` to combine protocol flags (`-t`, `-u`, `-w`) and `-x` with other socket selectors (e.g. `ss -tulpn`, `ss -tx`) (https://github.com/brona/iproute2mac/pull/103, https://github.com/brona/iproute2mac/pull/104, thanks [@vjardin](https://github.com/vjardin))
+  - Added a `stderr` warning in `ss` when macOS hides Internet sockets from `netstat -nal` without `sudo` (suppressed by `IPROUTE2MAC_QUIET=1`)
 
 </details>
 

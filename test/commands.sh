@@ -656,7 +656,7 @@ $ss_cmd -t
 
 $ss_cmd -u
 
-$ss_cmd -tulpn | grep '^udp'
+sudo $ss_cmd -tulpn | grep '^udp'
 
 $ss_cmd -l
 
@@ -668,7 +668,7 @@ $ss_cmd -x
 
 $ss_cmd -t -x | grep '^u_'
 
-$ss_cmd -j -p | grep '"netid"'
+sudo $ss_cmd -j -p | grep '"netid"'
 
 $ss_cmd -ltpn
 
