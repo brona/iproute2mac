@@ -156,7 +156,7 @@ Goal of this utility is to provide compatible CLI with [iproute2], supporting sa
 
 ## Changelog
 <details open>
-  <summary><b>HEAD</b></summary>
+  <summary><b>v1.8.0</b></summary>
 
   - Kept side-effect / `sudo` command logging (`Executing: ...`, `Writing state ...`) on by default regardless of TTY, with `IPROUTE2MAC_QUIET=1` opt-out for scripts (https://github.com/brona/iproute2mac/pull/84)
   - Improved scripting exit codes (`2` on kernel refusal, `1` on unknown device), `route(8)` refusal detection, and running without `sudo` as root (https://github.com/brona/iproute2mac/pull/84, thanks [@vjardin](https://github.com/vjardin))

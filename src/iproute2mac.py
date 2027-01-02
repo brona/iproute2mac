@@ -21,7 +21,7 @@ import types
 from operator import itemgetter
 
 # Version
-VERSION = "1.7.7"
+VERSION = "1.8.0"
 
 # Utilities
 SUDO = "/usr/bin/sudo"
